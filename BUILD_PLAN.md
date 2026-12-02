@@ -339,6 +339,73 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    budget in `ROADMAP.md`'s done list and in v3 above is stale (the code has depth 8, 256
    children, 64 MiB and a 30 second clock); rewrite both lines to the values the code has when
    this slice lands.
+
+   **Design** (2026-12-02, before code; Codex attacks it before the build starts).
+
+   - **One queue, breadth first.** The recursive `descend` becomes a FIFO queue owned by the
+     walk's context. Breadth first, so one noisy branch can't spend the whole budget before its
+     siblings are opened. A node's outputs join the queue in a fixed order: ZIP entries, carved
+     signatures, derived streams, then text probes. Each output hangs under the node it came from.
+   - **Two kinds of item.** A *node* is bytes. It runs the file readers `analyseInternal` runs
+     today. A *probe* is a string: Mantis peels it, and `looksLikeRsa` text also goes through
+     `attack`. A node whose bytes are text (`printableRatio` at least 0.85, no NUL, at most 256 KiB,
+     Mantis's `MAX_INPUT`) is probed as well. The root is a node too, so a dropped text file reaches
+     Mantis. Text over 256 KiB gets a note saying Mantis did not read it.
+   - **What a probe leaves.** A probe whose peel finds nothing leaves no trace, so empty metadata
+     costs no node. One that decodes, breaks a cipher, recovers RSA or finds a flag becomes a
+     `mantis` node. Its findings are the flags in what Mantis produced, never ones already in the
+     input, and its detector names the chain (`Mantis: base64 → gzip`, `RSA: cube root`). When the
+     final bytes are a file, or are binary, that node runs the file readers. Text Mantis finished
+     with is not probed again.
+   - **Where outputs come from.** Pixel LSB (`lsb_extract`), JSteg (`jpeg_stego_extract`),
+     palette (`palette_extract`) and audio LSB (`wav_lsb_extract`) candidates become nodes,
+     extracted to 1 MiB (`EXTRACT_LIMIT`) while the decoded image is still alive. A stream whose
+     survey finds a bounded signature at offset 0 is cut to that length, so a hidden PNG doesn't
+     report the stream's tail as "bytes after IEND". A PDF stream whose inflated bytes identify as a
+     file becomes a node. So does a TCP stream that isn't printable or has an `embeddedFile`, which
+     needs a new Rust export, `pcap_stream`, since the JSON carries only a text window. SQLite text
+     cells of 8 characters or more become probes, and hex blob cells that decode to a file become
+     nodes. PNG text chunks, EXIF text values, JPEG comments and ZIP comments of 8 characters or
+     more become probes. GIF frame streams wait: there is no per-frame extractor yet.
+   - **Noise.** The sweeps' own gate stays first: a signature at offset 0, or a long, varied
+     printable run. Past that, a node follows at most 16 derived streams, signatures first, then the
+     longest readable runs. The rest are listed as skipped with the reason. Empty probes leave no
+     node, as above.
+   - **Dedupe and cycles.** Every node's bytes, the root's included, go into `seen` when they are
+     materialised, not when they are analysed. A later identical stream is listed as a duplicate
+     of the first. That ends cycles: a ZIP holding itself, or a decode that comes back to an
+     ancestor. Depth still caps every chain at 8 hops, and a `mantis` node counts as one.
+   - **Budget.** Depth 8, 256 nodes, 64 MiB and 30 seconds stay. Bytes are charged when a node
+     is materialised, so the queue never holds more than 64 MiB. Probes have their own cap: 1,024
+     per drop, each charged its length against the same 64 MiB. The clock is checked before every
+     node and every probe. One sync reader or Mantis call can still run past it, as a reader can
+     today, bounded by Mantis's 8 MiB search budget and the readers' own caps. The child pixel
+     limit stays at 32 Mpx.
+   - **The worker serialises requests.** Mantis's gzip and zlib come from `DecompressionStream`,
+     so the walk now awaits. That would let a plane, extract or second analyse request run in the
+     middle of a walk. The message handler chains each request on the one before it, so they run
+     one at a time, as they effectively do today.
+   - **Ids.** `childId` (`source-offset-depth`) can collide: two ZIPs at one depth can each have an
+     entry at offset 0. Ids become a counter over the walk, which is deterministic for the same
+     input.
+   - **Protocol.** `NestedArtifact.source` gains `lsb`, `jpeg`, `palette`, `audio`, `pdf`, `tcp`,
+     `sqlite` and `mantis`. `name` says how the node was reached (`pixels RGB bit 0 msb first`,
+     `tEXt Comment`, `base64 → gzip`). `offset` is 0 where a stream has no single place in its
+     parent. `NestedAnalysis` gains the probe count and whether the probe cap was reached.
+   - **UI.** The Cod-end and solve paths already read nested findings, so a chain shows hop by
+     hop with no change there. A compact list, "Followed from this file", shows root-level nodes
+     that aren't ZIP entries or carved files, with the status chip and findings count MagicList
+     uses. The writeup's inventory lists every node.
+   - **Left for slice 3.** Picking encoded tokens out of prose ("the password is ZmxhZ3…") and
+     strings next to "pass" or "key". XOR plaintexts that turn out to be files. Slice 2 peels whole
+     strings only.
+   - **Done when.** Generated fixtures, no new binaries: a PNG whose RGB bit 0 stream is a ZIP
+     holding the flag; a PNG tEXt comment of base64 over gzip; an LSB text stream of base64; a text
+     file holding RSA with e = 3; a ZIP that holds itself, which must end; an image whose every
+     sweep combination passes the gate, which follows 16, lists the rest and finishes inside the
+     clock; ids unique across the tree; a plane request sent mid-walk answered after it. The
+     benchmark finds all three sample text drops and `tjctf-2023-baby-rsa`, loses no row it found
+     before, and no corpus file's walk passes 30 seconds.
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
    every lock: an encrypted ZIP, an AES blob, the Vigenère and XOR key box. This slice builds ZIP
