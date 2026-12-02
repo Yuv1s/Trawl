@@ -23,7 +23,8 @@
 		"exposure": "node scripts/exposure-check.mjs",
 		"format": "prettier --write .",
 		"test:unit": "vitest",
-		"test": "npm run test:unit -- --run"
+		"test": "npm run test:unit -- --run",
+		"benchmark": "vitest run --config vitest.benchmark.config.ts"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",

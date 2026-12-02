@@ -325,7 +325,9 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    in the browser test harness the worker specs already use, and print found or missed per
    category. The corpus stays outside the repo, because §9 forbids checked-in binaries with no
    provenance; the repo keeps the runner and a manifest. Run it before slice 2 to get a baseline.
-   Every miss becomes a fixture.
+   Every miss becomes a fixture. Built: `test/benchmark/manifest.json` lists each challenge with its
+   source, file hashes and published flag, and `npm run benchmark` with `TRAWL_CORPUS` set to the
+   corpus folder prints found, seen and missed per category.
 2. **The loop.** Only ZIP entries and carved files become children today (`ChildSource` in
    `src/lib/worker/analysis.worker.ts`). Every other extractor stops where it is: the LSB sweep
    names a ZIP signature at the start of a hidden stream and never opens it, and a base64 string in

@@ -1,0 +1,1118 @@
+[
+	{
+		"id": "tjctf-2023-miniscule",
+		"category": "image",
+		"technique": "PNG with a damaged zlib stream in its image data; repair the stream to recover the picture holding the flag",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/forensics/miniscule",
+		"files": [
+			{
+				"path": "tjctf-2023-miniscule/miniscule.png",
+				"sha256": "6681819985f7d2eeaa7ca8daad1fb842d80e411b5dcf24c5e5cafa5a7a2189d1"
+			}
+		],
+		"flag": "tjctf{zlib_compression_bad_9c8b342}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2023-neofeudalism",
+		"category": "image",
+		"technique": "LSB of the red channel, row order, MSB first (zsteg b1,r,msb,yx)",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/forensics/neofeudalism",
+		"files": [
+			{
+				"path": "tjctf-2023-neofeudalism/image.png",
+				"sha256": "12638f829bd3956e54282111f398f08b7a531ec4a5437eeb03e1ec9315236fe8"
+			}
+		],
+		"flag": "tjctf{feudalism_still_bad_ea31e43b}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2023-nothing-to-see",
+		"category": "archive",
+		"technique": "Password-protected ZIP appended after the PNG data; the password is the PNG title metadata (exif)",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/forensics/nothing-to-see",
+		"files": [
+			{
+				"path": "tjctf-2023-nothing-to-see/nothing.png",
+				"sha256": "765d3a5ba2b9a320cf76a4fd3b9a8322e0319b5dda6e65fe73d4ce9bc80a37dd"
+			}
+		],
+		"flag": "tjctf{the_end_is_not_the_end_4c261b91}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2023-beep-boop-robot",
+		"category": "audio",
+		"technique": "Morse code in the audio, decoded with a Morse audio decoder",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/forensics/beep-boop-robot",
+		"files": [
+			{
+				"path": "tjctf-2023-beep-boop-robot/robot.wav",
+				"sha256": "dc92777abc2bef4ebf4171d42bd77687fd6c53af74ccc04ee571dbb02a253a9b"
+			}
+		],
+		"flag": "tjctf{thisisallonewordlmao}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2023-baby-rsa",
+		"category": "crypto",
+		"technique": "RSA with small primes; n, e, c in a text file",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/crypto/baby-rsa",
+		"files": [
+			{
+				"path": "tjctf-2023-baby-rsa/output.txt",
+				"sha256": "57b1a072cd16fa9461844fb76d793ce160dc07f09fefa156481e65919775e002"
+			}
+		],
+		"flag": "tjctf{thr33s_4r3_s0_fun_fb23d5ed}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2023-e",
+		"category": "crypto",
+		"technique": "Small public exponent RSA; Coppersmith-style attack on n, e, c with the generator script",
+		"source": "https://github.com/tjcsec/tjctf-2023-challenges/tree/HEAD/crypto/e",
+		"files": [
+			{
+				"path": "tjctf-2023-e/gen.sage",
+				"sha256": "781bf8c514b385461485af02d9b7f057b07f9943ce5a117fff6c9d7bc73fdd05"
+			},
+			{
+				"path": "tjctf-2023-e/output.txt",
+				"sha256": "3be1a1e5eb210d58129f065d103ec742eb5595109991ecdac2a6104cc172dea7"
+			}
+		],
+		"flag": "tjctf{coppersword2}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2024-minisculest",
+		"category": "image",
+		"technique": "Tiny PNG whose image data is not stored the usual way; rebuild the real image (the repo ships a HEIC reader for it) to see the flag",
+		"source": "https://github.com/tjcsec/tjctf-2024-challenges/tree/HEAD/forensics/minisculest",
+		"files": [
+			{
+				"path": "tjctf-2024-minisculest/minisculest.png",
+				"sha256": "b00b34b33fedfaf650393bce1b8641bea008a47ce7bfa4a60cad06bff18d5077"
+			}
+		],
+		"flag": "tjctf{wish_it_were_supported_better_1d428409}",
+		"selfContained": true
+	},
+	{
+		"id": "tjctf-2024-pals",
+		"category": "image",
+		"technique": "PNG palette (PLTE) hides the picture; replace the palette with a different one to reveal the flag",
+		"source": "https://github.com/tjcsec/tjctf-2024-challenges/tree/HEAD/forensics/pals",
+		"files": [
+			{
+				"path": "tjctf-2024-pals/pals.png",
+				"sha256": "e7175411c6c3a76d2873a99f99760eece2c67e398ad04034d91541a1c07c760c"
+			}
+		],
+		"flag": "tjctf{not_very_palatable_9623c1c9}",
+		"selfContained": true
+	},
+	{
+		"id": "b01lers-2024-basketball-scholar",
+		"category": "image",
+		"technique": "LSB steganography in the PNG, read along a diagonal pixel pattern",
+		"source": "https://github.com/b01lers/b01lers-ctf-2024-public/tree/HEAD/misc/basketball-scholar",
+		"files": [
+			{
+				"path": "b01lers-2024-basketball-scholar/pete.png",
+				"sha256": "27d6f21f33043cd1cd0369710f70655b074eeb4be97dd25669541610c85fccfa"
+			}
+		],
+		"flag": "bctf{Go_b01lerCTFmakers!}",
+		"selfContained": true
+	},
+	{
+		"id": "ictf-2024-elf-in-front-of-a-sunset",
+		"category": "image",
+		"technique": "BMP header height is wrong; the hidden top rows hold an ELF as 8-bit grayscale pixels; the ELF holds the shuffled flag",
+		"source": "https://github.com/imaginaryctf/ImaginaryCTF-2024-Challenges-Public/tree/HEAD/Forensics/elf%20in%20front%20of%20a%20sunset",
+		"files": [
+			{
+				"path": "ictf-2024-elf-in-front-of-a-sunset/elves.bmp",
+				"sha256": "e4629c5905f61eb0e84c2090a748d0620a743d0cb0a652f6359808e2f5896de2"
+			}
+		],
+		"flag": "ictf{elf_waifus_best_waifus_2h12lntka}",
+		"selfContained": true
+	},
+	{
+		"id": "ictf-2023-blurry",
+		"category": "image",
+		"technique": "Blurred QR code; deblur it and scan",
+		"source": "https://github.com/imaginaryctf/ImaginaryCTF-2023-Challenges/tree/HEAD/Forensics/blurry",
+		"files": [
+			{
+				"path": "ictf-2023-blurry/chall.png",
+				"sha256": "7283bb5c334466e92d689674be1229e3cbb682b08369c4831098cabee22ea075"
+			}
+		],
+		"flag": "ictf{blurR1ng_is_n0_m4tch_4_u_2ab140c2}",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-scrambled-egg",
+		"category": "image",
+		"technique": "ZIP containing a PNG whose chunks are out of order; reorder them to restore the image",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/scrambled%20egg",
+		"files": [
+			{
+				"path": "tcp1p-2023-scrambled-egg/scrambled_egg.zip",
+				"sha256": "d17a170f30eb9862c46f18b7426befdbf23a1b183a110e8c0e53bb10c35e4748"
+			}
+		],
+		"flag": "TCP1P{y0Ur_u5u4L_pN9_cHUnk_ch4LL}",
+		"selfContained": true
+	},
+	{
+		"id": "sdctf-2022-needle-in-a-haystack",
+		"category": "archive",
+		"technique": "Every byte is rotated left by one bit; undoing the rotation gives a PNG showing the flag",
+		"source": "https://github.com/acmucsd/sdctf-2022/tree/HEAD/forensics/educational%20-%20needle%20in%20a%20haystack",
+		"files": [
+			{
+				"path": "sdctf-2022-needle-in-a-haystack/haystack",
+				"sha256": "6b5af6d9fb71fc275c60448b63521d0638b0fca512fc50daa2a99fcb7365a7c8"
+			}
+		],
+		"flag": "sdctf{G00D_Work!1}",
+		"selfContained": true
+	},
+	{
+		"id": "sdctf-2022-susan-album-party",
+		"category": "archive",
+		"technique": "Raw card image; carve the JPEGs out by their FFD8 and FFD9 markers (the flag is in the recovered photos)",
+		"source": "https://github.com/acmucsd/sdctf-2022/tree/HEAD/forensics/easy%20-%20susan%20album%20party",
+		"files": [
+			{
+				"path": "sdctf-2022-susan-album-party/stub",
+				"sha256": "5164b86eb0dcf481752858b12006909d6f3576ca52d6aa69d8b2444336480257"
+			}
+		],
+		"flag": "sdctf{FFD8_th3n_S0ME_s7uff_FFD9}",
+		"selfContained": true
+	},
+	{
+		"id": "sdctf-2022-flag-trafficker",
+		"category": "network",
+		"technique": "pcap of web browsing; find the HTTP response with a JSFuck script and run it to print the flag",
+		"source": "https://github.com/acmucsd/sdctf-2022/tree/HEAD/forensics/easy%20-%20flag%20trafficker",
+		"files": [
+			{
+				"path": "sdctf-2022-flag-trafficker/001.pcap",
+				"sha256": "8cce2133d9b4ddff4bcdec146315e09e9b487481e1c7c4804deee6855a4cebf2"
+			}
+		],
+		"flag": "sdctf{G3T_F*cK3d_W1r3SHaRK}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2023-blinky-bill",
+		"category": "audio",
+		"technique": "Morse code (750 Hz, 17 wpm) over a song; decodes to BRINGBACKTHETREES, wrapped in DUCTF{}",
+		"source": "https://github.com/DownUnderCTF/Challenges_2023_Public/tree/HEAD/beginner/blinky-bill",
+		"files": [
+			{
+				"path": "ductf-2023-blinky-bill/blinkybill.wav",
+				"sha256": "64db9194a5fdb5fbe2c6acacb6b23559e1a55788d0685eff5f5c9b51b8ab80a3"
+			}
+		],
+		"flag": "DUCTF{BRINGBACKTHETREES}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2022-rage",
+		"category": "audio",
+		"technique": "Morse code (500 Hz, 20 wpm) over a song; the decoded string is the flag, case insensitive",
+		"source": "https://github.com/DownUnderCTF/Challenges_2022_Public/tree/HEAD/misc/rage",
+		"files": [
+			{
+				"path": "ductf-2022-rage/rage.wav",
+				"sha256": "bad04937d4eb66e72eebc4886e33533b2f13b29c0ac7c292922db94428274e1d"
+			}
+		],
+		"flag": "RAGING TO WEIRD LIBIDO",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-hide-and-split",
+		"category": "archive",
+		"technique": "ZIP holding a disk image; the flag is in a file's extended attributes",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/hide%20and%20split",
+		"files": [
+			{
+				"path": "tcp1p-2023-hide-and-split/challenge.zip",
+				"sha256": "8ef11c16e9498c279c31a795431a4a410c06d1732c6bb4b51ce2329d804e5bcb"
+			}
+		],
+		"flag": "TCP1P{hidden_flag_in_the_extended_attributes_fea73c5920aa8f1c}",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-ez-pdf",
+		"category": "document",
+		"technique": "Forensics on a PDF file; the flag is hidden inside the PDF structure",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/Ez%20PDF",
+		"files": [
+			{
+				"path": "tcp1p-2023-ez-pdf/TCP1P-CTF.pdf",
+				"sha256": "a7d72a4165d1cc1370187d96e13f116fd128d87d2eabb8b5ee68049f29d7ccc3"
+			}
+		],
+		"flag": "TCP1P{D01n9_F023n51C5_0N_pdf_f1L35_15_345y_15N7_17_l3jaf9ci293m1d}",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-brokenimg",
+		"category": "document",
+		"technique": "PDF with an embedded picture that is blurred and shifted; recover the image to read the flag",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/brokenimg",
+		"files": [
+			{
+				"path": "tcp1p-2023-brokenimg/chall.pdf",
+				"sha256": "9dcbb13f381e9e960e0fd54c328d7a3c1dcd472ffe40112280b31c1f54b36e08"
+			}
+		],
+		"flag": "TCP1P{pdf_h4v3_4_P1ctur3_blur_4nd_5h1ft}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2024-tldr-please-summarise",
+		"category": "document",
+		"technique": "Hidden prompt-injection text in a DOCX holds a base64 pastebin link; the flag is in the payload behind the link",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/beginner/tldr-please-summarise",
+		"files": [
+			{
+				"path": "ductf-2024-tldr-please-summarise/EmuWar.docx",
+				"sha256": "242b11a3a4dee43b9e2c25402e754d61873ea1aa5e58000c504b99d74d73388a"
+			}
+		],
+		"flag": "DUCTF{chatgpt_I_n33d_2_3scap3}",
+		"selfContained": false,
+		"needs": "The base64 payload that contains the flag lives on an external pastebin page named in the document, not in the handout"
+	},
+	{
+		"id": "ductf-2024-macromagic",
+		"category": "document",
+		"technique": "ZIP with an Excel macro workbook and a pcapng; export the HTTP objects, decode the odd filenames and the macro to pick the real flag out of many decoys",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/forensics/macromagic",
+		"files": [
+			{
+				"path": "ductf-2024-macromagic/macromagic.zip",
+				"sha256": "36d144f92b2e1e57ad5e5892e1b347394e84e74c2588c3eaa01ba16810093a88"
+			}
+		],
+		"flag": "DUCTF{M4d3_W1th_AI_by_M0nk3ys}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2024-babys-first-forensics",
+		"category": "network",
+		"technique": "Find the scanner in the pcap (Nikto 2.1.6, from the user agent); the answer is tool_version",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/forensics/babys-first-forensics",
+		"files": [
+			{
+				"path": "ductf-2024-babys-first-forensics/capture.pcap",
+				"sha256": "366c45fb17fe4a28fedfd19a500a28bde28ef08826e085afc543bcaafc80f52b"
+			}
+		],
+		"flag": "DUCTF{nikto_2.1.6}",
+		"selfContained": false,
+		"needs": "The flag is an answer (scanner name and version) assembled from the traffic and the DUCTF{} format given in the description; the exact string never appears in the files"
+	},
+	{
+		"id": "lactf-2023-ebe",
+		"category": "network",
+		"technique": "UDP packets carry the flag one character at a time; extra packets are marked with the RFC 3514 evil bit, so keep only the ones without it",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2023/misc/ebe",
+		"files": [
+			{
+				"path": "lactf-2023-ebe/EBE.pcap",
+				"sha256": "a94835a27e3f85ce743e2b0f5fa87a6cd62089b1919795e08b28478d0a581a88"
+			}
+		],
+		"flag": "lactf{3V1L_817_3xf1l7R4710N_4_7H3_W1N_51D43c8000034d0c}",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-reminiscence",
+		"category": "network",
+		"technique": "ZIP with a pcap of a staff login session; reconstruct what the attacker did from the traffic",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/Reminiscence",
+		"files": [
+			{
+				"path": "tcp1p-2023-reminiscence/dist.zip",
+				"sha256": "a9b2d32dd9269a47d76b5fab04c8c55cf9a65e6826bd72138c3adc1c6a65ed8f"
+			}
+		],
+		"flag": "TCP1P{r3min1scing_s0meth1ng_b4ck_in_th3_0ld_days_a01fef0086}",
+		"selfContained": true
+	},
+	{
+		"id": "tcp1p-2023-compromised",
+		"category": "network",
+		"technique": "ZIP with an FTPS capture; the description says the private key leaked, so decrypt the TLS traffic to read the transferred data",
+		"source": "https://github.com/TCP1P/TCP1P-CTF-2023-Challenges/tree/HEAD/Forensic/Compromised",
+		"files": [
+			{
+				"path": "tcp1p-2023-compromised/dist.zip",
+				"sha256": "b9faa05524de97c2c7f206cb2205bbeeacc6a92902e38d3b0e43ebfca2521440"
+			}
+		],
+		"flag": "TCP1P{3xpl0171n6_pr3d1c74bl3__p1d_533d_f0r_7h3_w1n_98ef246706}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2024-emuc2",
+		"category": "network",
+		"technique": "Decrypt the TLS C2 traffic in the pcap with the supplied SSLKEYLOGFILE, then follow the malware traffic to the flag",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/forensics/emuc2",
+		"files": [
+			{
+				"path": "ductf-2024-emuc2/challenge.pcap",
+				"sha256": "bbfd398daad10e4f54c08047679e368508fa4209f4bf835755f98fcf1baa2fed"
+			},
+			{
+				"path": "ductf-2024-emuc2/sslkeylogfile.txt",
+				"sha256": "66ee1b83994af42e64aa91213cf1f9a462fcaa9c1e9ebf63ab2191a2f3ab564d"
+			}
+		],
+		"flag": "DUCTF{pǝʇɔǝɟuᴉ_sᴉ_ǝlᴉɟ_dᴉz_ǝɥʇ_oʇ_pɹoʍssɐd_ǝɥʇ}",
+		"selfContained": false,
+		"needs": "The key log file must be combined with the pcap to decrypt the TLS streams"
+	},
+	{
+		"id": "ductf-2024-badpolicies",
+		"category": "database",
+		"technique": "ZIP of Windows domain policy artefacts; a Group Policy Preferences cpassword is decrypted with the published Microsoft AES key",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/forensics/badpolicies",
+		"files": [
+			{
+				"path": "ductf-2024-badpolicies/badpolicies.zip",
+				"sha256": "2e745e85cc8fbb427e77f0eb1da2e53b1cb45bb5ec45bb7df3ff47926b3fa844"
+			}
+		],
+		"flag": "DUCTF{D0n7_Us3_P4s5w0rds_1n_Gr0up_P0l1cy}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2024-samiam",
+		"category": "database",
+		"technique": "ZIP with Windows SAM and SYSTEM registry hives; dump the Administrator NTLM hash and crack it",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/forensics/samiam",
+		"files": [
+			{
+				"path": "ductf-2024-samiam/samiam.zip",
+				"sha256": "d49da316cd1ef2f3c1472742f34c5b40623b851c57e12c3d0bbd50461e00566c"
+			}
+		],
+		"flag": "DUCTF{!checkerboard1}",
+		"selfContained": false,
+		"needs": "The Administrator password has to be cracked from the NTLM hash with a wordlist; it is not stored in the files"
+	},
+	{
+		"id": "ductf-2021-secuchat",
+		"category": "database",
+		"technique": "SQLite dump of a chat app; find RSA keys that share a prime, recover the private keys, decrypt the AES keys and messages until the flag",
+		"source": "https://github.com/DownUnderCTF/Challenges_2021_Public/tree/HEAD/crypto/secuchat",
+		"files": [
+			{
+				"path": "ductf-2021-secuchat/secuchat.db",
+				"sha256": "cc4d0ee9c26cd173d53d0ad2d00e40f7c8ee637141ddc60f65cc853e7f86ed40"
+			}
+		],
+		"flag": "DUCTF{pr1m1t1v35, p4dd1ng, m0d35- wait, 3n7r0py?!}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2023-greek-cipher",
+		"category": "encoding",
+		"technique": "Monoalphabetic substitution using Greek characters; solve by frequency analysis",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2023/crypto/greek-cipher",
+		"files": [
+			{
+				"path": "lactf-2023-greek-cipher/greek.txt",
+				"sha256": "259bd41a0e84634a30a6abbf53fd9215abf92daaf3c081663d52e5d7b2c17d3b"
+			}
+		],
+		"flag": "lactf{i_guess_using_many_greek_characters_didn't_stop_you._well_played_i_must_say.congrats!}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2024-selamat-pagi",
+		"category": "encoding",
+		"technique": "Monoalphabetic substitution over Indonesian text; frequency analysis",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2024/crypto/selamat-pagi",
+		"files": [
+			{
+				"path": "lactf-2024-selamat-pagi/message.txt",
+				"sha256": "ec90440f203bfa611333045f83e345653ced352486bfc7922bbf733cf24de72b"
+			}
+		],
+		"flag": "lactf{selamat_pagi_apakah_kamu_suka_analisis_frekuensi}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2025-too-loud-to-yap",
+		"category": "encoding",
+		"technique": "Vigenere variant with extra AAAAA tokens inserted into the text; strip them and solve",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2025/crypto/too-loud-to-yap",
+		"files": [
+			{
+				"path": "lactf-2025-too-loud-to-yap/ct.txt",
+				"sha256": "332073bef5e4ac3d9809353e1f421a156121b1c91e79867d32811460e6079c84"
+			}
+		],
+		"flag": "lactf{down_with_cis_bus}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2024-valentines-day",
+		"category": "encoding",
+		"technique": "Vigenere with a 161-character key; the known intro plaintext recovers the key (known-plaintext attack)",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2024/crypto/valentines-day",
+		"files": [
+			{
+				"path": "lactf-2024-valentines-day/ct.txt",
+				"sha256": "22d0ad0c5a356380a71c7159240b31f3a28017a9373abc9c34ce461d418b4185"
+			},
+			{
+				"path": "lactf-2024-valentines-day/intro.txt",
+				"sha256": "ca9686da58fa91e9810c54b8d5e32df432e57597d407214ad5a4a41d87b7bbd3"
+			}
+		],
+		"flag": "lactf{known_plaintext_and_were_off_to_the_races}",
+		"selfContained": false,
+		"needs": "Needs two handout files combined: intro.txt is the known plaintext for the start of ct.txt and gives the key"
+	},
+	{
+		"id": "ductf-2024-three-line-crypto",
+		"category": "encoding",
+		"technique": "Repeating-key XOR over English text (encrypt.py shows the scheme); recover the key and read the passage",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/crypto/three-line-crypto",
+		"files": [
+			{
+				"path": "ductf-2024-three-line-crypto/encrypt.py",
+				"sha256": "5746219177cee11ccc66b69ff0fddbf8791bc3d7edad3623f272f1ce8162fad5"
+			},
+			{
+				"path": "ductf-2024-three-line-crypto/passage.enc.txt",
+				"sha256": "5cd3525063a60dd2e1db379511c8e0dde5d281e154e320767f4b2edabf74846d"
+			}
+		],
+		"flag": "DUCTF{when_in_doubt_xort_it_out}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2024-shufflebox",
+		"category": "encoding",
+		"technique": "Transposition by a fixed shuffle (shufflebox.py); undo it to fill in the censored question marks",
+		"source": "https://github.com/DownUnderCTF/Challenges_2024_Public/tree/HEAD/beginner/shufflebox",
+		"files": [
+			{
+				"path": "ductf-2024-shufflebox/output_censored.txt",
+				"sha256": "f45fb255faf9025e3237dc0a8674a0787f4ed72751c23a2d6c480bcd9e75155f"
+			},
+			{
+				"path": "ductf-2024-shufflebox/shufflebox.py",
+				"sha256": "321b7544b68f03e4d9a1a11e6d52354aefab0163d3f5b46352daf10635d609b5"
+			}
+		],
+		"flag": "DUCTF{udiditgjwowsuper}",
+		"selfContained": false,
+		"needs": "The description says to wrap the recovered text in DUCTF{}, and the censored part has to be rebuilt by applying the handout script's shuffle in reverse"
+	},
+	{
+		"id": "lactf-2024-very-hot",
+		"category": "crypto",
+		"technique": "RSA with three primes (n, e, c in out.txt, scheme in src.py)",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2024/crypto/very-hot",
+		"files": [
+			{
+				"path": "lactf-2024-very-hot/out.txt",
+				"sha256": "8a0e5f10271c2f829108e148acc6287f331341b6438c294be0580b55a1edf542"
+			},
+			{
+				"path": "lactf-2024-very-hot/src.py",
+				"sha256": "9369ecdc0dad7c4acbab0f5cce885903015226dd7f883ce48552cc72520aaf51"
+			}
+		],
+		"flag": "lactf{th4t_w45_n0t_so_53xY}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2023-complementary",
+		"category": "crypto",
+		"technique": "n is the product of the two halves of the flag; factor n and join the halves",
+		"source": "https://github.com/DownUnderCTF/Challenges_2023_Public/tree/HEAD/beginner/complementary",
+		"files": [
+			{
+				"path": "ductf-2023-complementary/complementary.py",
+				"sha256": "484b7fe2847db92cc9465ab79c029b0f010d05425779abc5088a2ceb90cd7fb4"
+			},
+			{
+				"path": "ductf-2023-complementary/output.txt",
+				"sha256": "97af4ddf304c9d36c41b6c2631234edf1979c484ddcf7120028ed6eacf133293"
+			}
+		],
+		"flag": "DUCTF{is_1nt3ger_f4ct0r1s4t10n_h4rd?}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2024-shattered-memories",
+		"category": "binary",
+		"technique": "ELF with the flag broken into pieces inside the binary; strings or a disassembler",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2024/rev/shattered-memories",
+		"files": [
+			{
+				"path": "lactf-2024-shattered-memories/shattered-memories",
+				"sha256": "36e6c56f34a05b87591a1ba3e622f9fecf4412616ce4cfb834b7d6d2394ef828"
+			}
+		],
+		"flag": "lactf{not_what_forgive_and_forget_means}",
+		"selfContained": true
+	},
+	{
+		"id": "lactf-2024-technically-correct",
+		"category": "binary",
+		"technique": "ELF whose flag sits in the file structure (headers and sections) rather than in the code",
+		"source": "https://github.com/uclaacm/lactf-archive/tree/HEAD/2024/rev/technically-correct",
+		"files": [
+			{
+				"path": "lactf-2024-technically-correct/technically_correct",
+				"sha256": "1a63014accea26c6334597216d7e7c6d3b8766563961615f2fa347d490852375"
+			}
+		],
+		"flag": "lactf{i_l0v3_l1nux_elf_p4rs1ng}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2022-legit-app-not-ransomware",
+		"category": "binary",
+		"technique": ".NET executable that builds the flag at run time; decompile it",
+		"source": "https://github.com/DownUnderCTF/Challenges_2022_Public/tree/HEAD/rev/legit-app-not-ransomware",
+		"files": [
+			{
+				"path": "ductf-2022-legit-app-not-ransomware/LegitAppNotRansomware.exe",
+				"sha256": "24586474a090755b75495316a1f782149ab17ef935f43e1458bfff1912d17864"
+			}
+		],
+		"flag": "DUCTF{d1d_y0u_pan1c_0r_c00l_as_cucumb3r}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2022-clicky",
+		"category": "binary",
+		"technique": ".NET executable that assembles the flag from obfuscated strings and off-screen label text; decompile it",
+		"source": "https://github.com/DownUnderCTF/Challenges_2022_Public/tree/HEAD/rev/clicky",
+		"files": [
+			{
+				"path": "ductf-2022-clicky/ClickMe.exe",
+				"sha256": "80f6aec3ff715554247e619c5b7fbb6a88ec8c669d6ea2ee12057297d3747baf"
+			}
+		],
+		"flag": "DUCTF{did_you_use_a_TAS?_ZGVhZGIzM2ZjYWZI}",
+		"selfContained": true
+	},
+	{
+		"id": "ductf-2023-all-fathers-wisdom",
+		"category": "binary",
+		"technique": "ELF with two small functions; flag bytes are XORed with 0x11 and must be recovered and decoded from hex",
+		"source": "https://github.com/DownUnderCTF/Challenges_2023_Public/tree/HEAD/beginner/all-fathers-wisdom",
+		"files": [
+			{
+				"path": "ductf-2023-all-fathers-wisdom/the-all-fathers-wisdom",
+				"sha256": "2162e1a0f1bb154b409db96e4d93e84c77d11ad29ec20d24fcfa32d3ced8928d"
+			}
+		],
+		"flag": "DUCTF{Od1n_1S-N0t_C}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-spectrogram-and-lsb",
+		"category": "audio",
+		"technique": "audio LSB under a spectrogram picture",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "spectrogram-and-lsb.wav",
+				"sha256": "70ac7cafdda6dbfa8f4b59f4fbad2b31db8e0f4a5cc32e533e9284a18fa6a911"
+			}
+		],
+		"flag": "flag{S@lutations}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-readable-text",
+		"category": "encoding",
+		"technique": "plain and UTF-16LE text in a binary",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/readable-text.bin",
+				"sha256": "704f0521f7795512ffd1e40803de3ecd40c033b32751297351093bb7d1cc5527"
+			}
+		],
+		"flag": "flag{utf16_readable_text}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-text-chunk",
+		"category": "image",
+		"technique": "PNG tEXt chunk",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/png-text-chunk.png",
+				"sha256": "e6bd9bbc7b1cfca8ae7696ecb6e7805505c7cbcfba3b236da1d8e7b8c8e0e392"
+			}
+		],
+		"flag": "flag{hidden_in_a_text_chunk}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-zlib-text",
+		"category": "image",
+		"technique": "PNG zTXt chunk",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/png-zlib-text.png",
+				"sha256": "9e1c36403f0d3c73d2f93e29d10260c88c515100ab1113f0a23ff65388c0ed71"
+			}
+		],
+		"flag": "flag{compressed_text_chunk}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-post-iend",
+		"category": "image",
+		"technique": "data after IEND",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/png-post-iend.png",
+				"sha256": "afcf530d653e6ecc62a59370ed13cdab30e4c8fe862edd47c7ddded3b57e190a"
+			}
+		],
+		"flag": "flag{parked_after_iend}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-jpeg-exif",
+		"category": "image",
+		"technique": "EXIF ImageDescription",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/jpeg-exif.jpg",
+				"sha256": "c5931f5463ed38617bba6b9002f328abab282d9b53b50ddc368d96ba40f5fe7b"
+			}
+		],
+		"flag": "flag{read_the_metadata}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-exif",
+		"category": "image",
+		"technique": "PNG eXIf chunk",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/png-exif.png",
+				"sha256": "0496e53a6757cfeac7a68b320cb72077ecf1c4d041aac582ee25e195b761fdf1"
+			}
+		],
+		"flag": "flag{png_carries_exif_too}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-gif-comment",
+		"category": "image",
+		"technique": "GIF comment block",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/gif-comment.gif",
+				"sha256": "0b727823e9b084714f93952f2f158e481cb4fec32e1aec169ac77c0cff585d05"
+			}
+		],
+		"flag": "flag{gif_comment_block}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-wav-riff-comment",
+		"category": "audio",
+		"technique": "RIFF LIST/INFO comment",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/wav-riff-comment.wav",
+				"sha256": "b9492de3086863a9d63143fd7dec7568bb5169013e7220213a11e3950116638e"
+			}
+		],
+		"flag": "flag{riff_comment_chunk}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-wav-trailing",
+		"category": "audio",
+		"technique": "bytes past the RIFF length",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/wav-trailing.wav",
+				"sha256": "e4fbc7cffcf16733322f33a985b957a83f1004f78570f8e538addc998588f199"
+			}
+		],
+		"flag": "flag{past_the_declared_end}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-carved-zlib-text-png",
+		"category": "archive",
+		"technique": "carved PNG with a zTXt chunk",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "survey/carved-zlib-text-png.bin",
+				"sha256": "c67aa6e88c4b108db176121a7e2f8b9fd5a72ca108afd1c1f12c37f81af69efc"
+			}
+		],
+		"flag": "flag{compressed_text_chunk}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-recursive-files",
+		"category": "archive",
+		"technique": "ZIP inside a ZIP, then PNG zTXt",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "archives/recursive-files.zip",
+				"sha256": "4096e6fc8a6a0f969b16071ae1a45591a1bf9c6a95812d8f26ce4ac205ef5c0c"
+			}
+		],
+		"flag": "flag{compressed_text_chunk}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-doctored-directory",
+		"category": "archive",
+		"technique": "ZIP entry missing from the central directory",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "archives/doctored-directory.zip",
+				"sha256": "420fc9004f3a6af593fc5868ad19ef508b1b0b9589c62156f72e986777540fef"
+			}
+		],
+		"flag": "flag{zip_entry_missing_from_directory}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-orphaned-revision",
+		"category": "document",
+		"technique": "stream orphaned by a later revision",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "documents/orphaned-revision.pdf",
+				"sha256": "f2d7cb844ba72af7471979c29a99919d9d94dfd4726ac9bf96852bdca6961703"
+			}
+		],
+		"flag": "flag{leftover_in_the_pdf}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-vulnerable-elf",
+		"category": "binary",
+		"technique": "string in an ELF",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "binaries/vulnerable-elf",
+				"sha256": "4281cc641a7a16c29ac48b13874368519996431a3baa2230d36e55593125fad3"
+			}
+		],
+		"flag": "flag{the_symbols_gave_it_away}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-vulnerable-pe",
+		"category": "binary",
+		"technique": "string in a PE",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "binaries/vulnerable-pe.bin",
+				"sha256": "049276b4bf9d48c1461da48941acd4f4b999b9b1778034a0d16abdc38943ba04"
+			}
+		],
+		"flag": "flag{the_headers_told_on_it}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-app",
+		"category": "database",
+		"technique": "deleted SQLite row",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "databases/app.sqlite",
+				"sha256": "9ccbc2a71723fa4b235fc1de33d6a3849b8b3c9cc4c64a0396246c82f2881eac"
+			}
+		],
+		"flag": "flag{deleted_rows_never_left}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-http-flag",
+		"category": "network",
+		"technique": "HTTP body split across TCP segments",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "network/http-flag.pcap",
+				"sha256": "03c9492734cec8c91e82e1de06234b455c1e1d03a1d2da43716ca88e0b4cd2ca"
+			}
+		],
+		"flag": "flag{tcp_streams_reassemble_in_trawl}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-lsb-rgb",
+		"category": "image",
+		"technique": "RGB bit 0, MSB first",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/png-lsb-rgb.png",
+				"sha256": "575cd6dd3c2eff3c4b1bf68af1fb933fd943b90ded977216d5ac1233da49b626"
+			}
+		],
+		"flag": "testCTF{rgb_msb_first}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-lsb-blue",
+		"category": "image",
+		"technique": "blue bit 0, LSB first",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/png-lsb-blue.png",
+				"sha256": "3a9b705f4579d1f69f17d22edd7cb23cbbd4539aa0751f17ca05e204c5a39632"
+			}
+		],
+		"flag": "flag{blue_channel_lsb_first}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-bmp-lsb",
+		"category": "image",
+		"technique": "BMP LSB",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/bmp-lsb.bmp",
+				"sha256": "6e24bf4200a0b574e421bd2aa0c29542692d9946c81517e96b4458f75c6b0a7e"
+			}
+		],
+		"flag": "flag{bitmaps_hide_things_too}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-png-palette-message",
+		"category": "image",
+		"technique": "choices between identical palette entries",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/png-palette-message.png",
+				"sha256": "4a54c9bccebf5871f53bf519924e025ced1ebc7a23ba8f58ed9f86d9c34abc86"
+			}
+		],
+		"flag": "flag{the_palette_chose_these_bits}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-gif-frame-lsb",
+		"category": "image",
+		"technique": "LSB in GIF frame 2",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/gif-frame-lsb.gif",
+				"sha256": "30d924705c6001518e79459258af066524ae1212468a20cab40745c30718991b"
+			}
+		],
+		"flag": "flag{gif_second_frame_lsb}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-gif-difference-lsb",
+		"category": "image",
+		"technique": "LSB of the difference between GIF frames",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/gif-difference-lsb.gif",
+				"sha256": "84db28143ed9cf97b4dc28c597df63fa066f0735ba7f2c05624beaf226ae6ae5"
+			}
+		],
+		"flag": "flag{only_the_frame_difference_reads}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-jpeg-jsteg",
+		"category": "image",
+		"technique": "JSteg, baseline JPEG",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/jpeg-jsteg.jpg",
+				"sha256": "264124beef53a3d40f3469874ca6fca196272a1ff373d3333ecf152cfe963256"
+			}
+		],
+		"flag": "flag{jsteg_lives_in_the_coefficients}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-jpeg-jsteg-progressive",
+		"category": "image",
+		"technique": "JSteg, progressive JPEG",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/jpeg-jsteg-progressive.jpg",
+				"sha256": "15f5f955efc272a79fe2c2ad8258c4859b8ac4412ac0becc664fc93c5308ba43"
+			}
+		],
+		"flag": "flag{progressive_still_reads}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-wav-lsb",
+		"category": "audio",
+		"technique": "mono sample bit 0",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/wav-lsb.wav",
+				"sha256": "ef832ec488040f9851bf8113c6550ebbba5c597a16f1ed6a165c8bc71657e553"
+			}
+		],
+		"flag": "flag{the_low_bits_of_the_waveform}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-wav-lsb-right",
+		"category": "audio",
+		"technique": "right channel bit 0",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "cuttlefish/wav-lsb-right.wav",
+				"sha256": "dac0ff03150e1f1e7a28ad5e069a3ac2120ab80b56e58c7d53720edc9f1fcb20"
+			}
+		],
+		"flag": "flag{right_channel_carries_it}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-mantis-base64-gzip",
+		"category": "encoding",
+		"technique": "base64, then gzip, in a dropped text file",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "crypto/mantis-base64-gzip.txt",
+				"sha256": "f8f1fefc06e68d43df92d2c2b129289530440a831c755c64c03371c76afa6976"
+			}
+		],
+		"flag": "flag{mantis_reached_through_gzip}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-mantis-base64-zlib",
+		"category": "encoding",
+		"technique": "base64, then zlib, in a dropped text file",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "crypto/mantis-base64-zlib.txt",
+				"sha256": "40c41beb5c7376db3e10e3cce289009c106ae97349e2056d0df45c44302934e1"
+			}
+		],
+		"flag": "flag{mantis_reached_through_zlib}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-mantis-hex-base64",
+		"category": "encoding",
+		"technique": "hex, then base64, in a dropped text file",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "crypto/mantis-hex-base64.txt",
+				"sha256": "35adaf363aeb486f692cea849ef6724c768fc4cab335119313a41c378d4c8f13"
+			}
+		],
+		"flag": "flag{mantis_hex_then_base64}",
+		"selfContained": true
+	},
+	{
+		"id": "sample-aes-cbc",
+		"category": "crypto",
+		"technique": "AES-CBC with the key and IV beside the ciphertext",
+		"source": "static/samples/README.md",
+		"root": "samples",
+		"files": [
+			{
+				"path": "crypto/aes-cbc.txt",
+				"sha256": "e2e5cb12e3cd73d55582907431123c2975f82f6c4aa4bedfc23c39abd9e3d000"
+			}
+		],
+		"flag": "CTF{aes_key_carried_in_plain_sight}",
+		"selfContained": true
+	}
+]
