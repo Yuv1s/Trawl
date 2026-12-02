@@ -344,19 +344,24 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
 
    - **One queue, breadth first.** The recursive `descend` becomes a FIFO queue owned by the
      walk's context. Breadth first, so one noisy branch can't spend the whole budget before its
-     siblings are opened. A node's outputs join the queue in a fixed order: ZIP entries, carved
-     signatures, derived streams, then text probes. Each output hangs under the node it came from.
+     siblings are opened. A node's outputs join the queue interleaved, one from each class in
+     turn (ZIP entries, carved signatures, derived streams, text probes), so a root ZIP of 300
+     entries can't spend all 256 nodes before the root's carved file is admitted. Each output
+     hangs under the node it came from.
    - **Two kinds of item.** A *node* is bytes. It runs the file readers `analyseInternal` runs
      today. A *probe* is a string: Mantis peels it, and `looksLikeRsa` text also goes through
-     `attack`. A node whose bytes are text (`printableRatio` at least 0.85, no NUL, at most 256 KiB,
-     Mantis's `MAX_INPUT`) is probed as well. The root is a node too, so a dropped text file reaches
-     Mantis. Text over 256 KiB gets a note saying Mantis did not read it.
+     `attack`. A node whose bytes are text (`printableRatio` at least 0.85, no NUL) is probed as
+     well. The root is a node too, so a dropped text file reaches Mantis. Every probe, whatever its
+     source, is at most 256 KiB of UTF-8 (Mantis's `MAX_INPUT`); longer text gets a note saying
+     Mantis did not read it.
    - **What a probe leaves.** A probe whose peel finds nothing leaves no trace, so empty metadata
-     costs no node. One that decodes, breaks a cipher, recovers RSA or finds a flag becomes a
-     `mantis` node. Its findings are the flags in what Mantis produced, never ones already in the
-     input, and its detector names the chain (`Mantis: base64 → gzip`, `RSA: cube root`). When the
-     final bytes are a file, or are binary, that node runs the file readers. Text Mantis finished
-     with is not probed again.
+     costs no node. A flag that sits in the probe's text as it stands is a finding of the node the
+     probe came from, named by the probe (`tEXt Comment`), and makes no node. A probe becomes a
+     `mantis` node only when Mantis transformed it (at least one step) or `attack` recovered RSA.
+     That node's findings are the flags in what Mantis produced, never ones already in the input,
+     and its detector names the chain (`Mantis: base64 → gzip`, `RSA: cube root`). When the final
+     bytes are a file, or are binary, that node runs the file readers. Text Mantis finished with is
+     not probed again.
    - **Where outputs come from.** Pixel LSB (`lsb_extract`), JSteg (`jpeg_stego_extract`),
      palette (`palette_extract`) and audio LSB (`wav_lsb_extract`) candidates become nodes,
      extracted to 1 MiB (`EXTRACT_LIMIT`) while the decoded image is still alive. A stream whose
@@ -375,23 +380,85 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      materialised, not when they are analysed. A later identical stream is listed as a duplicate
      of the first. That ends cycles: a ZIP holding itself, or a decode that comes back to an
      ancestor. Depth still caps every chain at 8 hops, and a `mantis` node counts as one.
-   - **Budget.** Depth 8, 256 nodes, 64 MiB and 30 seconds stay. Bytes are charged when a node
-     is materialised, so the queue never holds more than 64 MiB. Probes have their own cap: 1,024
-     per drop, each charged its length against the same 64 MiB. The clock is checked before every
-     node and every probe. One sync reader or Mantis call can still run past it, as a reader can
-     today, bounded by Mantis's 8 MiB search budget and the readers' own caps. The child pixel
-     limit stays at 32 Mpx.
+     `SeenBytes` keys on a SHA-256 of the whole content (`crypto.subtle.digest`, computed once per
+     item) instead of length plus the first and last 64 bytes, keeping the full compare for a
+     matching digest. A root over 64 MiB is not hashed: `digest` copies its input, and no admitted
+     node can be that long, so nothing could match it. Today's key lets a file pack hundreds of
+     equal-length streams with the same head and tail into one bucket and force a full compare of
+     each against all the others. The fix sits in `SeenBytes`, so `peelWithCompression`, its
+     other caller, gets it too. Probes have their own `seen` set, keyed by their exact text and
+     checked before they are charged, so a string repeated across cells and chunks is peeled once.
+   - **Budget.** Depth 8, 256 nodes, 64 MiB and 30 seconds stay. The root counts toward none of
+     them, as today. 64 MiB bounds the bytes the walk admits over the whole drop, charged when a
+     node is materialised, so the queue never holds more than that. It is not a bound on the
+     worker's whole memory, and this slice doesn't claim one. The root file, its decoded pixels
+     (`ROOT_PIXEL_LIMIT`, Rust's `MAX_PIXELS`) and the existing readers' own caps stay as they are
+     and as the v3 audit reviewed them. What this slice adds to the worker's peak is bounded item
+     by item: the admitted bytes (64 MiB); one producer's working set at a time, which its own cap
+     bounds (1 MiB per extracted stream, `DECOMPRESS_LIMIT` per inflate plus one chunk, Mantis's
+     256 KiB input and 8 MiB search, 32 Mpx per child image); one digest's copy of its input, at
+     most 64 MiB, while it runs; a digest and a map entry per `seen` item, for at most 257 nodes;
+     and the probe `seen` set, at most 1,024 entries holding text already charged. Every
+     extractor this slice calls, and the new `pcap_stream`, takes a byte limit of the smaller of
+     1 MiB and what is left of the 64 MiB, so a stream past the budget is never built, and a test
+     measures what each returns. Probe text
+     is a slice of what a reader already returned; charging it bounds what the queue keeps. Probes
+     have their own cap: 1,024 per drop, each charged its UTF-8 byte length (encoded once, which
+     `string.length` would undercount up to threefold) against the same 64 MiB.
+   - **What reaches the page.** A node sends no bytes and no Mantis output text: only its name,
+     reason, format, size, status and findings. Every string a node or one of its findings sends
+     is cut: names, reasons and each hop of a finding's `origin` to 160 characters, a finding's
+     text to 512. On top of the existing 20,000-finding cap, every string the nested result sends
+     (node names and reasons, and each finding's text, reason and origin) shares one budget of
+     1 Mi characters. A finding that would cross it is left out, and the result says how many
+     were.
+   - **Two clocks.** The walk's 30 seconds is cooperative. It starts when the walk starts, after
+     the root's own readers, and is checked before every node and every probe. One sync reader or
+     Mantis call can run past it, as a reader can today. The hard limit is the page's watchdog in
+     `+page.svelte` (`post`, `TIME_LIMIT`): after 180 seconds it terminates the worker and starts a
+     fresh one, and a new drop, paste or key terminates a job still running. Today it watches only
+     analyse, peel, key and IHDR patch requests. This slice makes it watch every request, plane
+     and extractions included. The page counts requests pending: each `post` adds one, each answer
+     takes one away (counted before the `ticket` filter drops a stale one), and the timer runs
+     whenever the count is above zero, restarting at every answer. The worker runs requests
+     strictly in order and answers each exactly once, so 180 seconds with no answer while anything
+     is pending means the request at the head is hung, however many sit behind it. Then the page
+     terminates the worker, sets the count to zero and starts fresh. The order and the count hold
+     only within one worker, and an answer an old worker had already sent can still arrive after
+     it is replaced. So each worker's `message` and `error` listeners first check that their
+     worker is still the page's current one, and return without touching the count, the timer or
+     the view if it isn't. A new long request also
+     terminates the worker while anything is pending. A hung `DecompressionStream` or WASM call,
+     in any request, ends there.
    - **The worker serialises requests.** Mantis's gzip and zlib come from `DecompressionStream`,
      so the walk now awaits. That would let a plane, extract or second analyse request run in the
      middle of a walk. The message handler chains each request on the one before it, so they run
-     one at a time, as they effectively do today.
+     one at a time, as they effectively do today. Each link catches its own failure and posts that
+     request's error, so the chain's tail never rejects and the next request still runs. Requests
+     don't pile up: the page sends follow-ups only once an analysis is done, and terminates the
+     worker before sending a new long request while anything is pending. A stale follow-up never
+     reads another file's cache: the worker keeps the id of the analysis that built its cache, and
+     a cache-backed request (plane, the four extractions, IHDR patch) with any other id gets a
+     stale answer without touching it. The page also drops any answer whose id isn't its current
+     `ticket`, as today.
+   - **Attacker text.** Every name, detector chain, reason and Mantis output is text from the
+     file. The UI renders worker strings only through Svelte text interpolation, never `{@html}`
+     (the lint's `svelte/no-at-html-tags` already refuses it) or `innerHTML`.
    - **Ids.** `childId` (`source-offset-depth`) can collide: two ZIPs at one depth can each have an
      entry at offset 0. Ids become a counter over the walk, which is deterministic for the same
      input.
    - **Protocol.** `NestedArtifact.source` gains `lsb`, `jpeg`, `palette`, `audio`, `pdf`, `tcp`,
      `sqlite` and `mantis`. `name` says how the node was reached (`pixels RGB bit 0 msb first`,
      `tEXt Comment`, `base64 → gzip`). `offset` is 0 where a stream has no single place in its
-     parent. `NestedAnalysis` gains the probe count and whether the probe cap was reached.
+     parent. `NestedAnalysis` counts each node exactly once, root excluded. A node is *admitted*
+     when it passes depth, the 256 cap, the bytes and the clock; the cap counts admitted nodes.
+     An admitted node ends `analysed`, even when a detector inside it failed (that is its
+     `damage`), or `error`, when its run threw as a whole. A node never admitted ends `skipped`
+     (duplicate, too deep, a budget, the clock). As today, `analysed` counts admitted nodes, both
+     endings, and `skipped` counts the rest, listed or not; `unlisted` is the part of `skipped`
+     past the listing limit, already inside `skipped`. It gains `probes` (peeled, duplicates
+     excluded), `probesSkipped` (duplicate, over 256 KiB, or past the cap, each probe once) and
+     `probesCapped`.
    - **UI.** The Cod-end and solve paths already read nested findings, so a chain shows hop by
      hop with no change there. A compact list, "Followed from this file", shows root-level nodes
      that aren't ZIP entries or carved files, with the status chip and findings count MagicList
@@ -403,9 +470,49 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      holding the flag; a PNG tEXt comment of base64 over gzip; an LSB text stream of base64; a text
      file holding RSA with e = 3; a ZIP that holds itself, which must end; an image whose every
      sweep combination passes the gate, which follows 16, lists the rest and finishes inside the
-     clock; ids unique across the tree; a plane request sent mid-walk answered after it. The
-     benchmark finds all three sample text drops and `tjctf-2023-baby-rsa`, loses no row it found
-     before, and no corpus file's walk passes 30 seconds.
+     clock; ids unique across the tree; a plane request sent mid-walk answered after it. Then the
+     bounds: 300 equal-length streams that share their first and last 64 bytes and differ just
+     before the tail, each analysed once and finishing well inside the clock; one string repeated
+     in 500 places peeled once; a probe of multibyte text charged its UTF-8 length; with 100 KiB
+     left in the budget, each extractor and `pcap_stream` returning at most 100 KiB, measured on
+     what comes back; a node name of 10,000 characters arriving cut to 160; 20,000 findings at
+     every field's longest, where the result stays inside 1 Mi characters and says how many it
+     left out; a plane request that never answers ended by the watchdog, with the next drop
+     analysed by a fresh worker; an analysis that answers while a plane request queued behind it
+     never does, still ended by the watchdog; an answer from a replaced worker, arriving while
+     the new worker's request never answers, which leaves the new count and timer alone; a plane
+     request carrying an old analysis's id answered stale; a root ZIP of 300 entries beside an
+     appended carved file, where the carved file is admitted; a chain exactly 8 hops deep that is
+     followed and one of 9 that is not, and node 256 analysed where node 257 is skipped; a request
+     that throws followed by one that is answered; a tEXt comment flag reported on the PNG, with
+     no `mantis` node, beside a base64 one that makes a node; a tEXt keyword holding
+     `<img src=x onerror=alert(1)>` shown as text in "Followed from this file", with no element
+     created. The benchmark finds all three sample text drops and `tjctf-2023-baby-rsa`, loses no
+     row it found before, and no corpus file's walk passes 30 seconds.
+   - **Review.** Codex on Sol, high, 2026-12-02, round 1 (69.7k tokens). Taken: probe dedupe and
+     a 256 KiB cap on every probe; SHA-256 keys in `SeenBytes`; 64 MiB restated as admission,
+     with peak memory spelled out, extractors capped at what is left, and probes charged in UTF-8;
+     each request's failure caught inside the chain; probe flags left with their source; counters
+     defined; the attacker-text rule and its test. Answered from the code, not changed: the hard
+     time limit already lives outside the worker in the page's watchdog; a per-analysis cache
+     generation is unneeded, since every request carries the page's ticket and stale answers are
+     dropped; pending analyses can't pile up, since the page terminates a running job before
+     sending the next. Not taken: producers returning owned buffers with previews, since each
+     producer's own cap already bounds its working set. Round 2 (30.9k tokens): taken, the
+     watchdog now covers every request; the worker refuses a cache-backed request from another
+     analysis, cheaper than arguing it further; strings sent to the page are cut; counters made
+     exclusive; outputs interleaved by class; tests for each new boundary, measured on what comes
+     back. Narrowed, not taken: a live-memory bound over the whole worker, with every existing
+     reader taking an allowance. This slice changes none of those readers; the design now says
+     what it adds to peak memory, item by item, and that the root and the existing readers keep
+     the caps the v3 audit reviewed. Round 3 (49.7k tokens) accepted that narrowing and found
+     three more, all taken: one timer cleared by any answer left a queued plane request unwatched,
+     so the page now counts pending requests and restarts the timer at each answer; per-field cuts
+     left the whole response unbounded, so all nested strings share 1 Mi characters; and hashing
+     the root could copy a file of any size, so a root over 64 MiB isn't hashed. Round 4 (66.4k
+     tokens) settled those and found one more, taken: an answer from a replaced worker could zero
+     the new worker's count, so each listener now ignores a worker that is no longer current. A
+     fresh thread on Sol at medium confirmed that fix (13.1k tokens): VERDICT: AGREE.
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
    every lock: an encrypted ZIP, an AES blob, the Vigenère and XOR key box. This slice builds ZIP
