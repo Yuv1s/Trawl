@@ -279,6 +279,25 @@ or on your own machine for Remora's scanner.
 
 ## Next
 
+### Chaining, and several files at once
+
+- [ ] Everything one check pulls out goes back through every other check. A
+      ZIP hidden in an image's low bits is named today and left shut, and a
+      base64 string in a photo's metadata is decoded only if you click Peel. A
+      challenge that chains four steps should come apart from one drop, with
+      each step shown in the solve path
+- [ ] Passwords found in the files tried on the locks in the files. A password
+      in a comment, a metadata field or a text file is tried on every encrypted
+      ZIP, steghide payload and cipher Trawl finds, and the lock's own checksum
+      decides whether it fit. Wordlists stay out: these are passwords the
+      challenge itself handed over
+- [ ] Several files at once. Drop a challenge's whole handout, as files, a
+      folder or a zip, and Trawl reads them together: a password in one opens
+      another, two near-identical images are compared, numbered pieces are
+      joined, and an RSA key in one file meets the ciphertext in the next
+- [ ] A run over real past challenges that counts what Trawl finds and what it
+      misses, so every miss becomes a test
+
 ### Remora
 
 - [ ] A wider wordlist and a deeper crawl, so more of a site's routes and
@@ -286,10 +305,20 @@ or on your own machine for Remora's scanner.
 
 ### Forensics
 
-There is nothing to do here right now.
+- [ ] USB keyboard and mouse captures in pcaps: the keystrokes typed back out
+      and the mouse's path drawn
+- [ ] tar, bzip2 and xz, opened the way a ZIP is
+
+### Mantis
+
+- [ ] RSA keys read from PEM files
 
 ### Steganography still open
 
+- [ ] steghide, with no passphrase or one found in the files
+- [ ] QR codes and barcodes in images
+- [ ] MP3, FLAC and OGG, for the spectrogram, Morse and DTMF
+- [ ] Zero-width characters and whitespace that hide text
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.
@@ -306,4 +335,5 @@ is a separate scanner you run yourself: reaching a site is the one thing the
 browser will not do for you.
 
 No password cracking. That belongs on hardware you control, running something
-built for it.
+built for it. Trying a password the challenge's own files contain is a
+different thing, and is planned above.

@@ -309,8 +309,81 @@ is done and what remains.
       comments, recursive scanning, and inflate
 - [x] Recursive embedded-file analysis: ZIP entries and carved files scanned with the same checks,
       budgeted to depth 3, 32 children, 1 MiB per child, and 8 MiB expanded in total
-- [ ] PDF object and stream walker
-- [ ] Windows registry hive parser aimed at USB artifacts: `USBSTOR`, mounted device GUIDs, timestamps
+- [x] PDF object and stream walker
+- [x] Windows registry hive parser aimed at USB artifacts: `USBSTOR`, mounted device GUIDs, timestamps
+
+### v4: chaining, keys, and several files at once
+
+Decided with Yuvi on 2026-12-02. The goal is that someone drops in a challenge's files and Trawl
+finds the flag whenever the files themselves hold everything needed. Some flags need what the files
+don't have, such as a passphrase in the challenge text or a wordlist crack. For those, Trawl says
+what it found and where it stopped.
+
+Build these slices in order, each one whole (Rust, worker, UI, tests) before the next starts.
+
+1. **Benchmark runner.** Run the worker pipeline headless over a folder of real past challenges,
+   in the browser test harness the worker specs already use, and print found or missed per
+   category. The corpus stays outside the repo, because §9 forbids checked-in binaries with no
+   provenance; the repo keeps the runner and a manifest. Run it before slice 2 to get a baseline.
+   Every miss becomes a fixture.
+2. **The loop.** Only ZIP entries and carved files become children today (`ChildSource` in
+   `src/lib/worker/analysis.worker.ts`). Every other extractor stops where it is: the LSB sweep
+   names a ZIP signature at the start of a hidden stream and never opens it, and a base64 string in
+   an EXIF comment or a PNG text chunk is shown but reaches Mantis only if someone clicks Peel on
+   it. Send every output back through one queue: LSB, JSteg, palette and audio LSB streams,
+   inflated streams, metadata and text-chunk strings, reassembled TCP streams, SQLite cells, and
+   what Mantis decodes. A file goes to the file pipeline and text goes to Mantis, all under the
+   existing shared budget and clock. The solve path shows every step of the chain. The recursion
+   budget in `ROADMAP.md`'s done list and in v3 above is stale (the code has depth 8, 256
+   children, 64 MiB and a 30 second clock); rewrite both lines to the values the code has when
+   this slice lands.
+3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
+   of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
+   every lock: an encrypted ZIP, an AES blob, the Vigenère and XOR key box. This slice builds ZIP
+   decryption itself, both ZipCrypto and WinZip AES, since `zip.rs` only flags an entry as
+   encrypted today. steghide joins the pool when slice 5 builds it. Only a lock's own check proves
+   a key: the ZIP's CRC or AES verifier, steghide's checksum, or a flag coming out. Readable
+   output from a wrong key proves nothing. This widens what the AES probe already does with a key
+   it finds in the file. The pool belongs to the whole drop, not to one file, so slice 4 extends it
+   without a rebuild.
+4. **Several files at once.** Take every file in a drop, paste or pick; today `+page.svelte` and
+   `DropSurface.svelte` read only `files[0]`. A dropped folder and a handout ZIP count as the same
+   kind of set. Work in two passes: read every file, then retry every lock with the full pool, so
+   drop order never matters. Checks across files that aren't keys:
+   - two files of the same format and size: their pixel or byte difference, and one XORed against
+     the other
+   - numbered pieces (`part1`, `.001`, `.z01`): joined in order, and the join analysed
+   - RSA across files: a PEM key beside a ciphertext, moduli spread over files for the shared
+     factor check, and three ciphertexts under e = 3 for Håstad's broadcast attack. This slice
+     builds PEM and DER key reading, since `src/lib/analysis/rsa.ts` reads only pasted `n=`,
+     `e=` and `c=` text today
+   - SYSTEM, SOFTWARE and NTUSER hives together: one USB timeline
+
+   Draw a link between two files only when one of these checks produced something, never from
+   file names alone.
+
+   **Open, for Yuvi before this slice:** is a batch one challenge's handout, or a whole
+   competition's downloads folder? The plan builds the single challenge first. Folders as
+   challenges, with each subfolder its own set and a first screen that says which ones hold a
+   flag, would be a layer on top.
+
+5. **Formats and techniques still missing**, in rough order of how often beginner and
+   intermediate CTFs use them. Each item is a slice of its own, and the benchmark's misses may
+   reorder them. That reordering applies inside this list only; slices 1 to 4 keep their order.
+   - steghide extraction (JPEG, BMP, WAV, AU), with an empty passphrase and then the key pool.
+     This is a large slice: its own PRNG, embedding and cipher, all written out here
+   - QR codes and barcodes in images, including ones that only appear in a bit plane or a GIF frame
+   - USB captures in pcaps (USBPcap and Linux usbmon link types): keyboard reports typed back out,
+     mouse movement drawn. `link_name` in `trawl-core/src/pcap.rs` knows neither today
+   - MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker has
+     no `AudioContext`) and handed to the spectrogram, Morse and DTMF. Lossy decoding destroys low
+     bits, so the LSB sweep stays off for these
+   - zero-width characters and trailing whitespace hiding text
+   - tar, bzip2 and xz opened like ZIP entries, with bzip2 and xz written out the way inflate is;
+     7z and RAR stay detected only
+   - the PNG colour-key `tRNS` gap: for colour types 0 and 2, `write_pixel` in
+     `trawl-core/src/png.rs` sets alpha to 255 on every pixel, where a pixel matching the key
+     should get alpha 0
 
 ### Later
 
@@ -329,8 +402,9 @@ No pwn. It needs a persistent live target. Web challenges are covered only throu
 scanner the user starts on their own machine, because a static page cannot reach an arbitrary target
 safely on its own.
 
-No password cracking against steghide or encrypted archives. Wordlist attacks belong on hardware the
-user controls.
+No wordlist attacks on steghide or encrypted archives. Those belong on hardware the user controls.
+A password the challenge's own files contain is different: trying it is part of reading the files,
+and v4 slice 3 does it (Yuvi's call, 2026-12-02).
 
 ---
 
