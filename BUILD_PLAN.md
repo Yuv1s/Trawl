@@ -348,8 +348,8 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      turn (ZIP entries, carved signatures, derived streams, text probes), so a root ZIP of 300
      entries can't spend all 256 nodes before the root's carved file is admitted. Each output
      hangs under the node it came from.
-   - **Two kinds of item.** A *node* is bytes. It runs the file readers `analyseInternal` runs
-     today. A *probe* is a string: Mantis peels it, and `looksLikeRsa` text also goes through
+   - **Two kinds of item.** A _node_ is bytes. It runs the file readers `analyseInternal` runs
+     today. A _probe_ is a string: Mantis peels it, and `looksLikeRsa` text also goes through
      `attack`. A node whose bytes are text (`printableRatio` at least 0.85, no NUL) is probed as
      well. The root is a node too, so a dropped text file reaches Mantis. Every probe, whatever its
      source, is at most 256 KiB of UTF-8 (Mantis's `MAX_INPUT`); longer text gets a note saying
@@ -450,7 +450,7 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    - **Protocol.** `NestedArtifact.source` gains `lsb`, `jpeg`, `palette`, `audio`, `pdf`, `tcp`,
      `sqlite` and `mantis`. `name` says how the node was reached (`pixels RGB bit 0 msb first`,
      `tEXt Comment`, `base64 → gzip`). `offset` is 0 where a stream has no single place in its
-     parent. `NestedAnalysis` counts each node exactly once, root excluded. A node is *admitted*
+     parent. `NestedAnalysis` counts each node exactly once, root excluded. A node is _admitted_
      when it passes depth, the 256 cap, the bytes and the clock; the cap counts admitted nodes.
      An admitted node ends `analysed`, even when a detector inside it failed (that is its
      `damage`), or `error`, when its run threw as a whole. A node never admitted ends `skipped`
@@ -513,6 +513,7 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      tokens) settled those and found one more, taken: an answer from a replaced worker could zero
      the new worker's count, so each listener now ignores a worker that is no longer current. A
      fresh thread on Sol at medium confirmed that fix (13.1k tokens): VERDICT: AGREE.
+
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
    every lock: an encrypted ZIP, an AES blob, the Vigenère and XOR key box. This slice builds ZIP
