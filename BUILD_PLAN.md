@@ -525,6 +525,14 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      made carries its flags, admitted or not. Owed: a ZIP that holds itself needs a zip quine,
      which the no-new-binaries rule rules out for now. A Mantis decode that equals an earlier
      file stands in for it.
+   - **Decided while building step 3** (2026-12-12, after a subagent review). A stream node also
+     hands Mantis the printable text it starts with, since a message hidden in pixels runs on
+     into whatever the cover held. A stream is extracted and charged when its file is read, and
+     let go if it is never admitted, including when its file's own run throws. Not taken: a
+     smaller share of the budget per file. Four images whose every combination reads can hold
+     the budget before their siblings are opened, but that is the agreed bound doing its job,
+     and the Astra review of the slice can weigh it. Streams past depth 8 are not listed, as
+     entries and carved files there are not.
 
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on

@@ -153,6 +153,12 @@ fn reads_back_a_message_written_into_the_coefficients() {
 }
 
 #[test]
+fn extract_stops_at_the_byte_limit() {
+    let found = planted(&payload(256, 0x77), true, 0x4321);
+    assert_eq!(extract(&found, false, true, 100).len(), 100);
+}
+
+#[test]
 fn reads_back_a_message_written_low_bit_first() {
     let found = planted(b"flag{reversed_bit_order}", false, 0x99aa);
     assert!(sweep(&found, 4096)

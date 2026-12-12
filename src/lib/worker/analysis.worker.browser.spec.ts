@@ -237,8 +237,9 @@ function withIdat(png: Uint8Array, change: (idat: Uint8Array) => Uint8Array): Ui
 }
 
 /** A PNG whose red, green and blue low bits spell `text`, most significant bit first. */
-function lsbPng(text: string, width = 32, height = 32): Uint8Array<ArrayBuffer> {
-	const bits = Array.from(ascii(text)).flatMap((byte) =>
+function lsbPng(text: string | Uint8Array, width = 32, height = 32): Uint8Array<ArrayBuffer> {
+	const bytes = typeof text === 'string' ? ascii(text) : text;
+	const bits = Array.from(bytes).flatMap((byte) =>
 		Array.from({ length: 8 }, (_, bit) => (byte >> (7 - bit)) & 1)
 	);
 	const pixels = new Uint8Array(width * height * 3).map((_, i) => 0x40 | (bits[i] ?? 0));
@@ -256,6 +257,31 @@ type Put = {
 	/** What both places claim is stored, where that is not `data.length`. */
 	stored?: number;
 };
+
+/**
+ * One row of pixels where every sweep combination reads a run of varied text: each gets a
+ * stretch of its own, spelled in its channels, its bit and its order. One row reads the same
+ * by column as by row.
+ */
+function everyCombination(): Uint8Array<ArrayBuffer> {
+	const sets = [[0, 1, 2], [2, 1, 0], [0], [1], [2]];
+	const combinations = sets.flatMap((set) =>
+		[0, 1, 2].flatMap((bit) => [true, false].map((msbFirst) => ({ set, bit, msbFirst })))
+	);
+	const stretch = 192;
+	const text = Array.from(ascii('abcdefghijklmnopqrstuvwx'));
+	const pixels = new Uint8Array(combinations.length * stretch * 3).fill(0x40);
+	combinations.forEach(({ set, bit, msbFirst }, k) => {
+		const bits = text.flatMap((byte) =>
+			Array.from({ length: 8 }, (_, i) => (byte >> (msbFirst ? 7 - i : i)) & 1)
+		);
+		bits.forEach((value, i) => {
+			const sample = (k * stretch + Math.floor(i / set.length)) * 3 + set[i % set.length];
+			pixels[sample] = (pixels[sample] & ~(1 << bit)) | (value << bit);
+		});
+	});
+	return encodePng(combinations.length * stretch, 1, 2, pixels);
+}
 
 function littleEndian(...fields: [width: 2 | 4, value: number][]): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(fields.reduce((total, [width]) => total + width, 0));
@@ -1377,6 +1403,79 @@ describe('a file built to get in the way', () => {
 			const ids = everyNode(response.nested?.roots ?? []).map((node) => node.id);
 			expect(ids.length).toBeGreaterThanOrEqual(4);
 			expect(new Set(ids).size).toBe(ids.length);
+		});
+
+		it('opens the ZIP a PNG hides in the low bits of its pixels', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			const response = await analyse(lsbPng(archive));
+
+			const stream = response.nested?.roots.find((root) => root.source === 'lsb');
+			expect(stream).toMatchObject({
+				name: 'pixels RGB bit 0 msb first',
+				format: 'ZIP',
+				size: archive.length
+			});
+			expect(stream?.children.map((child) => child.name)).toEqual(['flag.txt']);
+			expect(allFindings(stream ? [stream] : [])).toContain(hidden);
+			// Cut to the archive, nothing past its end is reported.
+			expect(stream?.damage).toBeUndefined();
+		});
+
+		it('peels the base64 a PNG hides in the low bits of its pixels', async () => {
+			const response = await analyse(lsbPng(base64(ascii(hidden))));
+
+			const stream = response.nested?.roots.find(
+				(root) => root.name === 'pixels RGB bit 0 msb first'
+			);
+			const made = stream?.children.find((child) => child.source === 'mantis');
+			expect(made?.name).toBe('text it starts with: base64');
+			expect(made?.findings.map((finding) => finding.text)).toEqual([hidden]);
+		});
+
+		it(
+			'follows 16 streams of an image whose every combination reads, and lists the rest',
+			{ timeout: 60_000 },
+			async () => {
+				const started = performance.now();
+				const response = await analyse(everyCombination());
+
+				const swept = response.sweep?.candidates.length ?? 0;
+				expect(swept).toBe(response.sweep?.combinations);
+				const streams = response.nested?.roots.filter((root) => root.source === 'lsb') ?? [];
+				expect(streams).toHaveLength(swept);
+				const listed = streams.filter(
+					(root) => root.reason === 'past the 16 streams followed from one file'
+				);
+				expect(listed).toHaveLength(swept - 16);
+				expect(streams.filter((root) => root.status === 'analysed').length).toBeGreaterThan(0);
+				expect(response.notes?.join(' ')).not.toMatch(/time budget/);
+				expect(performance.now() - started).toBeLessThan(30_000);
+			}
+		);
+
+		it('extracts no more of a stream than the budget has left', { timeout: 120_000 }, async () => {
+			const left = 100 << 10;
+			const image = lsbPng(base64(ascii(hidden)), 600, 600);
+			// Each fills the inflate limit for one stream, and each differs, so none is a duplicate.
+			const fill = (i: number, size: number) =>
+				packed(`fill${i}`, new Uint8Array(size).fill(0xff).fill(i, 0, 1));
+			const spare = (64 << 20) - left - image.length;
+			const response = await analyse(
+				zipFile([
+					await fill(0, 16 << 20),
+					await fill(1, 16 << 20),
+					await fill(2, 16 << 20),
+					await fill(3, spare - (48 << 20)),
+					await packed('image.png', image)
+				])
+			);
+
+			const png = response.nested?.roots.find((root) => root.name === 'image.png');
+			expect(png?.status).toBe('analysed');
+			const stream = png?.children.find((child) => child.source === 'lsb');
+			// The whole plane would be 600 x 600 x 3 bits, a good deal more.
+			expect(stream).toMatchObject({ status: 'analysed', size: left });
+			expect(response.nested?.expandedBytes).toBeLessThanOrEqual(64 << 20);
 		});
 
 		it('cuts a long name to a short line', async () => {

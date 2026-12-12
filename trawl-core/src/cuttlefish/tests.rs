@@ -73,6 +73,7 @@ fn extract_inverts_embed_for_every_parameter_combination() {
 fn extract_stops_at_the_byte_limit() {
     let cover = clean_cover(4096, 0x99);
     assert_eq!(extract(&cover, &[0, 1, 2], 0, true, 32).len(), 32);
+    assert_eq!(extract_columns(&cover, 64, 64, &[0, 1, 2], 0, true, 32).len(), 32);
 }
 
 #[test]

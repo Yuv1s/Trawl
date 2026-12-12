@@ -76,6 +76,13 @@ fn reads_back_a_message_written_into_the_index_choices() {
 }
 
 #[test]
+fn extract_stops_at_the_byte_limit() {
+    let palette = palette_with(2, 20);
+    let indices = paint(&palette, 4000, &[0x5a; 200], true);
+    assert_eq!(extract(&palette, &indices, true, 100).len(), 100);
+}
+
+#[test]
 fn reads_back_a_message_packed_low_bit_first() {
     let palette = palette_with(2, 20);
     let indices = paint(&palette, 4000, b"flag{reversed_packing}", false);

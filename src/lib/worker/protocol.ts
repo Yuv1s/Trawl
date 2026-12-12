@@ -934,8 +934,8 @@ export type NestedArtifact = {
 	id: string;
 	name: string;
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
-	 *  made of a string in it. */
-	source: 'zip' | 'carved' | 'mantis';
+	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found. */
+	source: 'zip' | 'carved' | 'mantis' | 'lsb' | 'jpeg' | 'palette' | 'audio';
 	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file, 0
 	 *  where it has no one place in the parent. */
 	offset: number;

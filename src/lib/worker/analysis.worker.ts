@@ -180,6 +180,9 @@ const TOO_DEEP = `more than ${RECURSION_MAX_DEPTH} levels down`;
 const ROOT_PIXEL_LIMIT = 256 << 20;
 const CHILD_PIXEL_LIMIT = 32 << 20;
 
+/** The whole stream for one combination, not the preview the sweep quoted. */
+const EXTRACT_LIMIT = 1 << 20;
+
 /** What came out of an inflate, whatever else happened to it. */
 type Opened = { output: Uint8Array; error: string | null; capped: boolean; trailing: number };
 
@@ -548,6 +551,12 @@ function looksLikeText(bytes: Uint8Array): boolean {
 	return head.length > 0 && !head.includes(0) && printableRatio(head) >= 0.85;
 }
 
+/** The printable ASCII a stream starts with, up to the first byte that is not. */
+function leadingText(bytes: Uint8Array): Uint8Array {
+	const end = bytes.findIndex((byte) => (byte < 0x20 ? ![9, 10, 13].includes(byte) : byte > 0x7e));
+	return end < 0 ? bytes : bytes.subarray(0, end);
+}
+
 /** One from each list in turn, then the rest of the longer ones. */
 function interleave<T>(...lists: T[][]): T[] {
 	const out: T[] = [];
@@ -580,9 +589,27 @@ type NodeItem = {
 	/** True once it turns out to have been read already, inside something else. */
 	gone?: () => boolean;
 	open: () => Opening;
+	/** Bytes charged when it was extracted, before its turn came. */
+	held?: number;
 	/** For a node Mantis made: how it was made, and the flags it holds that its input did not. */
 	mantis?: { detector: string; reason: string; flags: string[] };
 };
+
+/** A stream a sweep found worth reading in full, while what it comes from is still alive. */
+type Lead = {
+	name: string;
+	source: NestedArtifact['source'];
+	signature: boolean;
+	readable: number;
+	extract: (limit: number) => Uint8Array;
+};
+
+/** A stream already extracted, waiting to be hung under the node it came from. */
+type Stream = Pick<NodeItem, 'name' | 'source' | 'size' | 'refused' | 'held' | 'open'>;
+
+/** Streams followed from one file. The sweep's own gate comes first; this bounds the noise. */
+const STREAMS_FOLLOWED = 16;
+const STREAM_SOURCES: NestedArtifact['source'][] = ['lsb', 'jpeg', 'palette', 'audio'];
 
 /** A string the walk hands to Mantis. */
 type ProbeItem = {
@@ -600,6 +627,7 @@ type Followed = {
 	structure: Structure | null;
 	zip: ZipArchive | null;
 	sqlite: SqliteDatabase | null;
+	streams: Stream[];
 };
 
 /**
@@ -611,6 +639,8 @@ class Walk {
 	/** Every node's bytes, by the path they were first found at. */
 	readonly seen = new SeenBytes<string>();
 	private readonly peeled = new Set<string>();
+	/** Streams extracted for a file that `follow` has not queued yet. */
+	private loose: Stream[] = [];
 	private readonly queue: (NodeItem | ProbeItem | null)[] = [];
 	private ids = 0;
 	/** Nodes admitted, whether their run ended analysed or in an error. */
@@ -731,6 +761,8 @@ class Walk {
 		size = item.size,
 		format: string = status
 	): void {
+		// What was extracted for it is let go.
+		this.expandedBytes -= item.held ?? 0;
 		this.skipped += 1;
 		if (this.skipsListed >= RECURSION_SKIPS_LISTED) {
 			this.unlisted += 1;
@@ -804,7 +836,8 @@ class Walk {
 		const { bytes, damage } = opened;
 		// One the budget can no longer take is skipped either way, and hashing it would copy
 		// all of it first.
-		const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes;
+		const held = item.held ?? 0;
+		const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes + held;
 		const earlier = bytes.length > room ? undefined : await this.seen.find(bytes);
 		if (earlier !== undefined) {
 			return this.skip(item, 'skipped', `duplicate of ${earlier}`, bytes.length, 'duplicate');
@@ -814,7 +847,7 @@ class Walk {
 			return this.skip(item, 'skipped', BUDGET_SPENT, bytes.length);
 		}
 		this.analysed += 1;
-		this.expandedBytes += bytes.length;
+		this.expandedBytes += bytes.length - held;
 
 		const origin = item.origin ? `${item.origin} / ${item.name}` : item.name;
 		await this.seen.add(bytes, origin);
@@ -823,6 +856,9 @@ class Walk {
 		try {
 			artifact = await readNode(this, item, bytes, origin, damage);
 		} catch (error: unknown) {
+			// Streams it had extracted were never queued, so nothing else would let them go.
+			for (const stream of this.loose) this.expandedBytes -= stream.held ?? 0;
+			this.loose = [];
 			artifact = this.line(item, bytes.length, 'error', messageOf(error), 'error');
 		}
 		item.parent.children.push(artifact);
@@ -979,7 +1015,63 @@ class Walk {
 	}
 
 	/**
-	 * Queues everything a file holds, one of each kind in turn: entries, carved files and
+	 * The streams a file at `depth` leads to, extracted now, since what they come from is let go
+	 * before their turn. Signatures first, then the longest readable runs; past 16, listed only.
+	 * Each is charged as it is extracted, and cut to the file its signature bounds.
+	 */
+	streams(depth: number, leads: Lead[]): Stream[] {
+		if (leads.length === 0) return [];
+		if (depth >= RECURSION_MAX_DEPTH) {
+			this.capped = true;
+			this.depthReached = true;
+			return [];
+		}
+		const ranked = [...leads].sort(
+			(a, b) => Number(b.signature) - Number(a.signature) || b.readable - a.readable
+		);
+		return (this.loose = ranked.map((lead, rank): Stream => {
+			const { source } = lead;
+			const name = cut(lead.name, NAME_LENGTH);
+			if (rank >= STREAMS_FOLLOWED) {
+				const refused = `past the ${STREAMS_FOLLOWED} streams followed from one file`;
+				return { name, source, size: 0, refused, open: () => null };
+			}
+			let opening: Opening;
+			try {
+				opening = this.extract(lead);
+			} catch (error: unknown) {
+				opening = { status: 'error', reason: messageOf(error) };
+			}
+			const held = opening && 'bytes' in opening ? opening.bytes.length : 0;
+			return { name, source, size: held, held, open: () => opening };
+		}));
+	}
+
+	private extract(lead: Lead): Opening {
+		if (this.late()) return { status: 'skipped', reason: CLOCK_SPENT };
+		if (this.analysed >= RECURSION_MAX_CHILDREN) {
+			this.capped = true;
+			return { status: 'skipped', reason: BUDGET_SPENT };
+		}
+		const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes;
+		if (room <= 0) {
+			this.capped = true;
+			return { status: 'skipped', reason: BUDGET_SPENT };
+		}
+		let bytes = lead.extract(Math.min(EXTRACT_LIMIT, room));
+		if (bytes.length === 0) return null;
+		if (lead.signature) {
+			const { magic } = JSON.parse(file_survey(bytes, this.flagTags)) as Survey;
+			const whole = magic.find((hit) => hit.offset === 0 && hit.bounded);
+			// A copy, so the tail past the file is let go.
+			if (whole && whole.length < bytes.length) bytes = bytes.slice(0, whole.length);
+		}
+		this.expandedBytes += bytes.length;
+		return { bytes, damage: null };
+	}
+
+	/**
+	 * Queues everything a file holds, one of each kind in turn: entries, carved files, streams and
 	 * strings for Mantis. So 300 entries can't spend every node before a carved file gets one.
 	 *
 	 * @param probing false for what Mantis made, whose own bytes are not handed to it again
@@ -988,12 +1080,17 @@ class Walk {
 		parent: NestedArtifact,
 		origin: string,
 		bytes: Uint8Array,
-		{ survey, structure, zip, sqlite }: Followed,
+		{ survey, structure, zip, sqlite, streams }: Followed,
 		probing: boolean
 	): void {
+		this.loose = [];
 		const embedded = survey.magic.filter((hit) => hit.embedded && canRecurse(hit.label));
 		const strings: [string, string | Uint8Array][] = [];
 		if (probing && looksLikeText(bytes)) strings.push(['text', bytes]);
+		else if (probing && STREAM_SOURCES.includes(parent.source)) {
+			// A message hidden in pixels or samples runs on into whatever the cover held.
+			strings.push(['text it starts with', leadingText(bytes)]);
+		}
 		for (const chunk of structure?.text ?? []) {
 			if (!chunk.compressed) strings.push([`${chunk.kind} ${chunk.keyword}`, chunk.text]);
 		}
@@ -1011,8 +1108,10 @@ class Walk {
 			}
 		}
 
+		// The only bytes handed over are the node's own.
 		const probes = strings.flatMap(
-			([name, content]) => this.offer(parent, origin, name, content, content === bytes) ?? []
+			([name, content]) =>
+				this.offer(parent, origin, name, content, typeof content !== 'string') ?? []
 		);
 		if (parent.depth >= RECURSION_MAX_DEPTH) {
 			if (embedded.length > 0 || (zip?.entries.length ?? 0) > 0) {
@@ -1078,11 +1177,77 @@ class Walk {
 				});
 		}
 
-		for (const item of interleave<NodeItem | ProbeItem>(entries, carved, probes)) {
+		const derived = streams.map((stream): NodeItem => ({
+			kind: 'node',
+			parent,
+			origin,
+			offset: 0,
+			...stream
+		}));
+		for (const item of interleave<NodeItem | ProbeItem>(entries, carved, derived, probes)) {
 			this.queue.push(item);
 		}
 		for (const item of later) this.queue.push(item);
 	}
+}
+
+type Swept = {
+	sweep: Sweep | null;
+	jpeg: JpegStego | JpegError | null;
+	paletteStego: PaletteStego | null;
+	audio: AudioSweep | null;
+};
+
+/** Every combination a sweep let through, as a stream to read in full. */
+function leadsOf(
+	bytes: Uint8Array,
+	inflated: Uint8Array,
+	image: DecodedPixels | null,
+	{ sweep, jpeg, paletteStego, audio }: Swept
+): Lead[] {
+	const first = (msbFirst: boolean) => `${msbFirst ? 'msb' : 'lsb'} first`;
+	const signature = (reason: string) => reason.endsWith('signature at offset 0');
+	const leads: Lead[] = [];
+	const pixels = image ? (sweep?.candidates ?? []) : [];
+	for (const c of pixels) {
+		leads.push({
+			name: `pixels ${c.channels.toUpperCase()} bit ${c.bit} ${first(c.msbFirst)}${c.columnMajor ? ' by column' : ''}`,
+			source: 'lsb',
+			signature: signature(c.reason),
+			readable: c.readable,
+			extract: (limit) =>
+				image?.lsb_extract(c.channels, c.bit, c.msbFirst, c.columnMajor ?? false, limit) ??
+				new Uint8Array()
+		});
+	}
+	for (const c of jpeg && !isJpegError(jpeg) ? jpeg.candidates : []) {
+		leads.push({
+			name: `JPEG coefficients${c.includeDc ? ' with DC' : ''} ${first(c.msbFirst)}`,
+			source: 'jpeg',
+			signature: signature(c.reason),
+			readable: c.readable,
+			extract: (limit) => jpeg_stego_extract(bytes, c.includeDc, c.msbFirst, limit)
+		});
+	}
+	for (const c of paletteStego?.candidates ?? []) {
+		leads.push({
+			name: `palette indices ${first(c.msbFirst)}`,
+			source: 'palette',
+			signature: signature(c.reason),
+			readable: c.readable,
+			extract: (limit) => palette_extract(bytes, inflated, c.msbFirst, limit)
+		});
+	}
+	for (const c of audio?.candidates ?? []) {
+		leads.push({
+			name: `samples ${c.channels} bit ${c.bit} ${first(c.msbFirst)}`,
+			source: 'audio',
+			signature: signature(c.reason),
+			readable: c.readable,
+			extract: (limit) => wav_lsb_extract(bytes, c.channelIndex ?? -1, c.bit, c.msbFirst, limit)
+		});
+	}
+	return leads;
 }
 
 function canRecurse(label: string): boolean {
@@ -1262,8 +1427,8 @@ async function readNode(
 	const failed = (detector: string, error: unknown) =>
 		detectors.push(`${detector} failed: ${error instanceof Error ? error.message : String(error)}`);
 
+	let image: DecodedPixels | null = null;
 	if (pixels.error === null) {
-		let image: DecodedPixels | null = null;
 		try {
 			if (structure) {
 				structure.palette = JSON.parse(png_palette(bytes, pixels.inflated)) as Structure['palette'];
@@ -1292,8 +1457,6 @@ async function readNode(
 			if (['PNG image', 'BMP image', 'GIF image'].includes(survey.format ?? '')) {
 				failed('the pixel tools', error);
 			}
-		} finally {
-			image?.free();
 		}
 	} else {
 		detectors.push(`the image data could not be read: ${pixels.error}`);
@@ -1306,6 +1469,15 @@ async function readNode(
 			failed('the audio sweep', error);
 		}
 		// Skip spectrogram in recursive analysis to keep summaries compact
+	}
+
+	// The image is let go once its streams are out.
+	let streams: Stream[];
+	try {
+		const swept = { sweep, jpeg, paletteStego, audio };
+		streams = walk.streams(depth, leadsOf(bytes, pixels.inflated, image, swept));
+	} finally {
+		image?.free();
 	}
 
 	// A JPEG's signature turns up by chance in audio and the like, so one carved out that will
@@ -1580,7 +1752,7 @@ async function readNode(
 		...[...findings, ...gifFindings].filter((finding) => !said.has(finding.text))
 	]);
 
-	walk.follow(artifact, origin, bytes, { survey, structure, zip, sqlite }, !item.mantis);
+	walk.follow(artifact, origin, bytes, { survey, structure, zip, sqlite, streams }, !item.mantis);
 
 	return artifact;
 }
@@ -1816,7 +1988,10 @@ async function analyseRoot(
 		children: []
 	};
 	try {
-		walk.follow(top, '', bytes, { survey, structure, zip, sqlite }, true);
+		// The root's image stays held for the page, so its streams can come out here.
+		const swept = { sweep, jpeg, paletteStego, audio };
+		const streams = walk.streams(0, leadsOf(bytes, pixels.inflated, held.image, swept));
+		walk.follow(top, '', bytes, { survey, structure, zip, sqlite, streams }, true);
 		await walk.run();
 	} catch {
 		crashed.push('nested file');
@@ -1971,9 +2146,6 @@ async function requestPlane(id: number, channel: number, bit: number): Promise<A
 		pixels: cached.image.plane(channel, bit)
 	};
 }
-
-/** The whole stream for one combination, not the preview the sweep quoted. */
-const EXTRACT_LIMIT = 1 << 20;
 
 async function extract(
 	id: number,
