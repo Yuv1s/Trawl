@@ -190,7 +190,7 @@ function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 
 async function deflated(
 	bytes: Uint8Array,
-	format: 'deflate' | 'deflate-raw' = 'deflate'
+	format: 'deflate' | 'deflate-raw' | 'gzip' = 'deflate'
 ): Promise<Uint8Array<ArrayBuffer>> {
 	const stream = new Blob([bytes as Uint8Array<ArrayBuffer>])
 		.stream()
@@ -447,6 +447,29 @@ function databaseCutShort(): Uint8Array<ArrayBuffer> {
 /** One run of bytes, over and over. */
 function repeated(run: Uint8Array, times: number): Uint8Array<ArrayBuffer> {
 	return new Uint8Array(run.length * times).map((_, i) => run[i % run.length]);
+}
+
+const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+
+function everyNode(artifacts: NestedArtifact[]): NestedArtifact[] {
+	return artifacts.flatMap((artifact) => [artifact, ...everyNode(artifact.children)]);
+}
+
+/** Characters the nested result sends, across every string in it. */
+function sentCharacters(artifacts: NestedArtifact[]): number {
+	return everyNode(artifacts).reduce(
+		(total, node) =>
+			total +
+			node.name.length +
+			(node.reason?.length ?? 0) +
+			(node.damage?.length ?? 0) +
+			(node.format?.length ?? 0) +
+			node.findings.reduce(
+				(sum, f) => sum + f.text.length + f.detector.length + f.origin.length + f.reason.length,
+				0
+			),
+		0
+	);
 }
 
 function allFindings(artifacts: NestedArtifact[]): string[] {
@@ -1163,6 +1186,288 @@ describe('a file built to get in the way', () => {
 			expect(child.damage).toContain('the image data could not be read');
 			expect(child.damage).toMatch(/; and 1 more$/);
 		});
+	});
+
+	describe('following what it finds', () => {
+		const hidden = 'flag{peeled_from_a_chunk}';
+		const textChunk = (keyword: string, text: string) =>
+			pngChunk('tEXt', ascii(`${keyword}\0${text}`));
+		/** Distinct bytes that never read as text, so no string is handed to Mantis. */
+		const binary = (i: number, length = 32) =>
+			concat(Uint8Array.of(0), ascii(`entry ${i}`), new Uint8Array(length));
+
+		it('peels a text chunk of base64 over gzip into a node of its own', async () => {
+			const wrapped = base64(await deflated(ascii(hidden), 'gzip'));
+			const response = await analyse(withChunks(plainPng(), textChunk('Comment', wrapped)));
+
+			const node = response.nested?.roots.find((root) => root.source === 'mantis');
+			expect(node?.name).toBe('tEXt Comment: base64 → gzip');
+			expect(node?.findings).toContainEqual(
+				expect.objectContaining({ text: hidden, detector: 'Mantis: base64 → gzip' })
+			);
+			expect(response.nested?.probes).toBe(1);
+			expect(response.notes).toEqual([]);
+		});
+
+		it('breaks RSA with a small exponent in a dropped text file', async () => {
+			const message = BigInt(`0x${hex(ascii(hidden))}`);
+			const text = `n = ${(1n << 2048n) + 1n}\ne = 3\nc = ${message ** 3n}\n`;
+
+			const response = await analyse(ascii(text));
+
+			const node = response.nested?.roots.find((root) => root.source === 'mantis');
+			expect(node?.findings).toContainEqual(
+				expect.objectContaining({ text: hidden, detector: 'RSA: Small exponent, no padding' })
+			);
+		});
+
+		it('leaves a flag as written with its chunk, and makes a node only of what decodes', async () => {
+			const response = await analyse(
+				withChunks(
+					plainPng(),
+					textChunk('Comment', REAL),
+					textChunk('Other', base64(ascii(hidden)))
+				)
+			);
+
+			expect(response.structure?.flags.map((flag) => flag.text)).toContain(REAL);
+			const made = response.nested?.roots.filter((root) => root.source === 'mantis') ?? [];
+			expect(made.map((node) => node.name)).toEqual(['tEXt Other: base64']);
+			expect(allFindings(made)).toEqual([hidden]);
+		});
+
+		it('names a node by a keyword that is markup, as text', async () => {
+			const keyword = '<img src=x onerror=alert(1)>';
+			const response = await analyse(
+				withChunks(plainPng(), textChunk(keyword, base64(ascii(hidden))))
+			);
+
+			expect(response.nested?.roots.map((root) => root.name)).toContain(`tEXt ${keyword}: base64`);
+		});
+
+		it('peels a string once however many places hold it', async () => {
+			const chunk = textChunk('Comment', base64(ascii(hidden)));
+			const response = await analyse(
+				withChunks(plainPng(), ...Array.from({ length: 500 }, () => chunk))
+			);
+
+			expect(response.nested?.probes).toBe(1);
+			expect(response.nested?.probesSkipped).toBe(499);
+			expect(response.nested?.roots.filter((root) => root.source === 'mantis')).toHaveLength(1);
+		});
+
+		it('charges a string for its UTF-8 bytes', async () => {
+			const response = await analyse(
+				withChunks(
+					plainPng(),
+					textChunk('Comment', `${'é'.repeat(50)}${'plain words '.repeat(80)}`)
+				)
+			);
+
+			const text = response.structure?.text[0].text ?? '';
+			const length = new TextEncoder().encode(text).length;
+			expect(length).toBeGreaterThan(text.length);
+			expect(response.nested?.probes).toBe(1);
+			expect(response.nested?.expandedBytes).toBe(length);
+		});
+
+		it('does not charge a text file again for reading it as a string', async () => {
+			const response = await analyse(
+				zipFile([{ name: 'note.txt', data: ascii('plain words '.repeat(80)) }])
+			);
+
+			expect(response.nested?.probes).toBe(1);
+			expect(response.nested?.expandedBytes).toBe('plain words '.repeat(80).length);
+		});
+
+		it('leaves RSA alone when a number in it runs past any real key', async () => {
+			const digits = (seed: string) => seed.repeat(50_000).slice(0, 50_000);
+			const text = `p = ${digits('7')}\nq = ${digits('3')}\ne = 65537\nc = ${digits('9')}\n`;
+			const started = performance.now();
+
+			const response = await analyse(ascii(text));
+
+			expect(performance.now() - started).toBeLessThan(15_000);
+			const made = everyNode(response.nested?.roots ?? []).filter((node) =>
+				node.name.includes('RSA')
+			);
+			expect(made).toEqual([]);
+		});
+
+		it('says when a string runs past what Mantis reads', async () => {
+			const response = await analyse(ascii('plain words '.repeat(25_000)));
+
+			expect(response.nested).toMatchObject({ probes: 0, probesSkipped: 1 });
+			expect(response.notes?.join(' ')).toContain('Mantis reads strings up to 256 KiB');
+		});
+
+		it('hands Mantis 1,024 strings and counts the rest', { timeout: 120_000 }, async () => {
+			const chunks = Array.from({ length: 1025 }, (_, i) =>
+				textChunk('Comment', `note number ${i} of many`)
+			);
+			const response = await analyse(withChunks(plainPng(), ...chunks));
+
+			expect(response.nested).toMatchObject({ probes: 1024, probesCapped: 1 });
+			expect(response.notes?.join(' ')).toContain('so 1 was not tried');
+		});
+
+		it.each([
+			[7, 'analysed'],
+			[8, 'skipped']
+		])(
+			'counts what Mantis made as a hop, %i deep: %s',
+			{ timeout: 60_000 },
+			async (depth, status) => {
+				let file: Uint8Array = ascii(base64(ascii(hidden)));
+				for (let level = depth; level > 1; level -= 1) {
+					file = zipFile([await packed(`level${level}`, file)]);
+				}
+				const response = await analyse(zipFile([await packed('level1', file)]));
+
+				const made = everyNode(response.nested?.roots ?? []).find(
+					(node) => node.source === 'mantis'
+				);
+				expect(made?.status).toBe(status);
+				expect(made?.findings.map((finding) => finding.text)).toEqual([hidden]);
+				expect(response.nested?.capped).toBe(status === 'skipped');
+			}
+		);
+
+		it('lists what Mantis made as a duplicate of a file read already', async () => {
+			const png = lsbPng(REAL);
+			const response = await analyse(
+				zipFile([
+					{ name: 'a.png', data: png },
+					{ name: 'b.txt', data: ascii(base64(png)) }
+				])
+			);
+
+			const made = everyNode(response.nested?.roots ?? []).find((node) => node.source === 'mantis');
+			expect(made).toMatchObject({ status: 'skipped', reason: 'duplicate of a.png' });
+		});
+
+		it(
+			'keeps a flag Mantis found when its node comes past the cap',
+			{ timeout: 60_000 },
+			async () => {
+				const response = await analyse(
+					zipFile([
+						...Array.from({ length: 255 }, (_, i) => ({ name: `e${i}`, data: binary(i) })),
+						{ name: 'note.txt', data: ascii(base64(ascii(hidden))) }
+					])
+				);
+
+				const made = everyNode(response.nested?.roots ?? []).find(
+					(node) => node.source === 'mantis'
+				);
+				expect(made).toMatchObject({ status: 'skipped', reason: 'recursion budget exhausted' });
+				expect(made?.findings.map((finding) => finding.text)).toEqual([hidden]);
+			}
+		);
+
+		it('gives every node an id of its own', async () => {
+			const inner = zipFile([{ name: 'a', data: binary(1) }]);
+			const response = await analyse(
+				zipFile([
+					{ name: 'one.zip', data: inner },
+					{ name: 'two.zip', data: zipFile([{ name: 'a', data: binary(2) }]) }
+				])
+			);
+
+			const ids = everyNode(response.nested?.roots ?? []).map((node) => node.id);
+			expect(ids.length).toBeGreaterThanOrEqual(4);
+			expect(new Set(ids).size).toBe(ids.length);
+		});
+
+		it('cuts a long name to a short line', async () => {
+			const keyword = 'k'.repeat(10_000);
+			const response = await analyse(
+				withChunks(plainPng(), textChunk(keyword, base64(ascii(hidden))))
+			);
+
+			const node = response.nested?.roots.find((root) => root.source === 'mantis');
+			expect(node?.name).toHaveLength(160);
+			expect(node?.findings[0].detector).toBe('Mantis: base64');
+		});
+
+		it.each([
+			[8, true],
+			[9, false]
+		])('follows a chain %i deep: %s', { timeout: 60_000 }, async (depth, followed) => {
+			let file: Uint8Array = ascii(`the flag is ${hidden}`);
+			for (let level = depth; level > 1; level -= 1) {
+				file = zipFile([await packed(`level${level}`, file)]);
+			}
+			const response = await analyse(zipFile([await packed('level1', file)]));
+
+			expect(allFindings(response.nested?.roots ?? []).includes(hidden)).toBe(followed);
+			expect(response.nested?.capped).toBe(!followed);
+		});
+
+		it('analyses node 256 and skips node 257', { timeout: 60_000 }, async () => {
+			const response = await analyse(
+				zipFile(Array.from({ length: 257 }, (_, i) => ({ name: `e${i}`, data: binary(i) })))
+			);
+
+			const roots = response.nested?.roots ?? [];
+			expect(roots.find((root) => root.name === 'e255')?.status).toBe('analysed');
+			expect(roots.find((root) => root.name === 'e256')).toMatchObject({
+				status: 'skipped',
+				reason: 'recursion budget exhausted'
+			});
+			expect(response.nested).toMatchObject({ analysed: 256, skipped: 1 });
+		});
+
+		it('admits a carved file beside a root ZIP of 300 entries', { timeout: 60_000 }, async () => {
+			const archive = zipFile(
+				Array.from({ length: 300 }, (_, i) => ({ name: `e${i}`, data: binary(i) }))
+			);
+			const response = await analyse(concat(archive, lsbPng(REAL)));
+
+			const carved = response.nested?.roots.find((root) => root.source === 'carved');
+			expect(carved?.status).toBe('analysed');
+			expect(allFindings(carved ? [carved] : [])).toContain(REAL);
+		});
+
+		it(
+			'reads 300 streams that share a length, a head and a tail each once',
+			{ timeout: 60_000 },
+			async () => {
+				const stream = (i: number) =>
+					concat(new Uint8Array(64), noise(64, i + 1), new Uint8Array(64));
+				const started = performance.now();
+				const response = await analyse(
+					zipFile(Array.from({ length: 300 }, (_, i) => ({ name: `s${i}`, data: stream(i) })))
+				);
+
+				expect(performance.now() - started).toBeLessThan(15_000);
+				const roots = response.nested?.roots ?? [];
+				expect(roots.filter((root) => root.reason?.startsWith('duplicate'))).toEqual([]);
+				expect(response.nested).toMatchObject({ analysed: 256, skipped: 44 });
+			}
+		);
+
+		it(
+			'keeps 20,000 findings at their longest inside a mebi of characters',
+			{ timeout: 120_000 },
+			async () => {
+				const entries = Array.from({ length: 200 }, (_, i) => ({
+					name: `${i}`.padEnd(150, 'n'),
+					data: concat(
+						Uint8Array.of(0),
+						...Array.from({ length: 100 }, (_, j) =>
+							ascii(`flag{${`${i}_${j}_`.padEnd(250, 'x')}}\n`)
+						)
+					)
+				}));
+
+				const response = await analyse(zipFile(entries));
+
+				expect(sentCharacters(response.nested?.roots ?? [])).toBeLessThanOrEqual(1 << 20);
+				expect(response.nested?.findingsOmitted).toBeGreaterThan(0);
+				expect(response.notes?.join(' ')).toContain('so the list stops partway');
+			}
+		);
 	});
 
 	it('answers plane and extract requests from the latest image it decoded', async () => {

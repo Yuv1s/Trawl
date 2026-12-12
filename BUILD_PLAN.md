@@ -513,6 +513,18 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      tokens) settled those and found one more, taken: an answer from a replaced worker could zero
      the new worker's count, so each listener now ignores a worker that is no longer current. A
      fresh thread on Sol at medium confirmed that fix (13.1k tokens): VERDICT: AGREE.
+   - **Decided while building step 2** (2026-12-12, after two subagent reviews). A chain of only
+     ROT steps that turns up no new flag makes no node: Mantis's scorer reads short prose such as
+     "entry number 36" as ROT47, so a flagless ROT13 hint leaves no trace here and stays one paste
+     away in the Peel tool. The walk tries RSA only when every number is under 8,192 bits, past
+     any real key, since one longer number keeps a single `modpow` busy for an hour. A node's own
+     bytes, probed as text, are not charged a second time. A probe still waiting when the clock
+     runs out counts in `probesSkipped`. A file Mantis made has its chunks, comments and cells
+     probed; only its own bytes are not handed back. Probes still run at depth 8, and what Mantis
+     makes there is listed as skipped, more than 8 levels down, with its flags. Any line Mantis
+     made carries its flags, admitted or not. Owed: a ZIP that holds itself needs a zip quine,
+     which the no-new-binaries rule rules out for now. A Mantis decode that equals an earlier
+     file stands in for it.
 
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on

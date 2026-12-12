@@ -60,7 +60,7 @@ import type {
 	ZipEntry,
 	AesSolved
 } from './protocol';
-import { attack, looksLikeRsa } from '$lib/analysis/rsa';
+import { attack, looksLikeRsa, parse } from '$lib/analysis/rsa';
 import { isJpegError, isWavError } from './protocol';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
@@ -172,6 +172,7 @@ const RECURSION_FINDINGS_KEPT = 20_000;
 
 const BUDGET_SPENT = 'recursion budget exhausted';
 const CLOCK_SPENT = 'the time budget for nested files ran out';
+const TOO_DEEP = `more than ${RECURSION_MAX_DEPTH} levels down`;
 
 /** The file someone actually dropped gets far more room than a child inside it: a
  *  1000x1000 RGB image is already 3 MB of pixels. Still bounded, since a tiny PNG can
@@ -510,93 +511,578 @@ function inflateZipEntries(
 	return unopened;
 }
 
-/** Context shared by the recursive walk, so budgets are global and dedupe works. */
-class RecursionContext {
+/** What Mantis reads at most, in UTF-8 bytes (`MAX_INPUT` in trawl-core's mantis.rs). */
+const PROBE_MAX = 1 << 18;
+/** Shorter than this is a word, not an encoding. */
+const PROBE_MIN = 8;
+/** Strings handed to Mantis in one drop. */
+const PROBES_KEPT = 1024;
+/** Characters the nested result may send, across every name, reason and finding in it. */
+const NESTED_CHARS = 1 << 20;
+/** Longest a name, a reason or a detector runs, since each can quote the file. */
+const NAME_LENGTH = 160;
+const FINDING_LENGTH = 512;
+/** Longest a node's damage runs: what opening it said, then up to three of its readers. */
+const DAMAGE_LENGTH = 4 * NAME_LENGTH;
+
+/** The largest number the walk tries RSA on, past any real key. A file can name one long enough
+ *  to keep a single modpow busy for an hour, and nothing stops a sync call part way. */
+const RSA_LIMIT = 1n << 8192n;
+
+function rsaSized(text: string): boolean {
+	return Object.values(parse(text)).every((value) => value === undefined || value < RSA_LIMIT);
+}
+
+/** At most `length` characters of `text`, marked when there was more. */
+function cut(text: string, length: number): string {
+	return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether bytes read as text, judged on as much as Mantis reads and a byte more. */
+function looksLikeText(bytes: Uint8Array): boolean {
+	const head = bytes.subarray(0, PROBE_MAX + 1);
+	return head.length > 0 && !head.includes(0) && printableRatio(head) >= 0.85;
+}
+
+/** One from each list in turn, then the rest of the longer ones. */
+function interleave<T>(...lists: T[][]): T[] {
+	const out: T[] = [];
+	const longest = Math.max(0, ...lists.map((list) => list.length));
+	for (let i = 0; i < longest; i += 1) {
+		for (const list of lists) if (i < list.length) out.push(list[i]);
+	}
+	return out;
+}
+
+/** A node's bytes, or why there are none. Null when there was nothing to open. */
+type Opening =
+	| { bytes: Uint8Array; damage: string | null }
+	| { status: 'skipped' | 'error'; reason: string }
+	| null;
+
+/** A file the walk will open, read only when its turn comes. */
+type NodeItem = {
+	kind: 'node';
+	parent: NestedArtifact;
+	/** The parent's path from the root, empty for the root itself. */
+	origin: string;
+	name: string;
+	source: NestedArtifact['source'];
+	offset: number;
+	/** What the parent claims, until the bytes say otherwise. */
+	size: number;
+	/** Why it can never be opened, whatever the budgets say. */
+	refused?: string;
+	/** True once it turns out to have been read already, inside something else. */
+	gone?: () => boolean;
+	open: () => Opening;
+	/** For a node Mantis made: how it was made, and the flags it holds that its input did not. */
+	mantis?: { detector: string; reason: string; flags: string[] };
+};
+
+/** A string the walk hands to Mantis. */
+type ProbeItem = {
+	kind: 'probe';
+	parent: NestedArtifact;
+	origin: string;
+	name: string;
+	text: string;
+	bytes: Uint8Array;
+};
+
+/** The readers of a file that say what it holds. */
+type Followed = {
+	survey: Survey;
+	structure: Structure | null;
+	zip: ZipArchive | null;
+	sqlite: SqliteDatabase | null;
+};
+
+/**
+ * The walk over everything a file holds, breadth first, so one noisy branch can't spend the
+ * budget before its siblings are opened. Budgets, dedupe and the clock are shared by all of it.
+ */
+class Walk {
 	readonly inflate = new InflateBudget();
-	/** Everything analysed so far, by where it was found. */
+	/** Every node's bytes, by the path they were first found at. */
 	readonly seen = new SeenBytes<string>();
-	childrenAnalysed = 0;
+	private readonly peeled = new Set<string>();
+	private readonly queue: (NodeItem | ProbeItem | null)[] = [];
+	private ids = 0;
+	/** Nodes admitted, whether their run ended analysed or in an error. */
+	analysed = 0;
+	/** Nodes never admitted, listed or not. */
+	skipped = 0;
+	unlisted = 0;
 	expandedBytes = 0;
+	probes = 0;
+	probesSkipped = 0;
+	probesCapped = 0;
+	/** Strings past what Mantis reads. */
+	tooLong = 0;
+	findingsOmitted = 0;
 	capped = false;
 	depthReached = false;
 	clockRanOut = false;
-	unlisted = 0;
 	/** Compressed streams inside nested files that the budget left unopened. */
 	unopened = 0;
 	findingsDropped = false;
 	private skipsListed = 0;
 	private findingsLeft = RECURSION_FINDINGS_KEPT;
+	private charsLeft = NESTED_CHARS;
 	private readonly deadline = performance.now() + RECURSION_TIME_LIMIT;
 
-	/** What stops another child from being opened at all, if anything does. */
-	refusal(): string | null {
-		if (performance.now() > this.deadline) {
-			this.capped = true;
-			this.clockRanOut = true;
-			return CLOCK_SPENT;
+	constructor(readonly flagTags: string) {}
+
+	id(): string {
+		return `n${(this.ids += 1)}`;
+	}
+
+	async run(): Promise<void> {
+		for (let head = 0; head < this.queue.length; head += 1) {
+			const item = this.queue[head]!;
+			this.queue[head] = null;
+			if (item.kind === 'node') await this.visit(item);
+			else await this.probe(item).catch((error: unknown) => this.failed(item, error));
 		}
-		if (this.childrenAnalysed >= RECURSION_MAX_CHILDREN) {
+	}
+
+	/** A probe that threw is listed where its node would have been, so the rest still run. */
+	private failed(item: ProbeItem, error: unknown): void {
+		const { parent, origin, name } = item;
+		const size = item.bytes.length;
+		const node: NodeItem = {
+			kind: 'node',
+			parent,
+			origin,
+			name,
+			source: 'mantis',
+			offset: 0,
+			size,
+			open: () => null
+		};
+		this.skip(node, 'error', `Mantis failed: ${messageOf(error)}`);
+	}
+
+	private late(): boolean {
+		if (performance.now() <= this.deadline) return false;
+		this.capped = true;
+		this.clockRanOut = true;
+		return true;
+	}
+
+	/** What stops another node from being opened at all, if anything does. */
+	private refusal(item: NodeItem): string | null {
+		// Only what Mantis made gets here this deep: nothing else is queued past the depth.
+		if (item.parent.depth >= RECURSION_MAX_DEPTH) {
+			this.capped = true;
+			this.depthReached = true;
+			return TOO_DEEP;
+		}
+		if (this.late()) return CLOCK_SPENT;
+		if (this.analysed >= RECURSION_MAX_CHILDREN) {
 			this.capped = true;
 			return BUDGET_SPENT;
 		}
 		return null;
 	}
 
-	/** Charges a child for the bytes it really turned out to hold. */
-	tryReserve(childBytes: number): boolean {
-		if (this.expandedBytes + childBytes > RECURSION_AGGREGATE_LIMIT) {
-			this.capped = true;
-			return false;
-		}
-		this.childrenAnalysed += 1;
-		this.expandedBytes += childBytes;
-		return true;
+	private line(
+		item: NodeItem,
+		size: number,
+		status: 'skipped' | 'error',
+		reason: string,
+		format: string
+	): NestedArtifact {
+		const line = this.charge({
+			id: this.id(),
+			name: item.name,
+			source: item.source,
+			offset: item.offset,
+			format,
+			size,
+			depth: item.parent.depth + 1,
+			status,
+			reason: cut(reason, NAME_LENGTH),
+			findings: [],
+			children: []
+		});
+		line.findings = this.keep(this.made(item));
+		return line;
 	}
 
-	/** Whether another skipped child gets a line of its own. */
-	listSkip(): boolean {
+	/** The flags in what Mantis made that its input did not hold, kept whatever the node's end. */
+	made(item: NodeItem): DerivedFinding[] {
+		if (!item.mantis) return [];
+		const { detector, reason, flags } = item.mantis;
+		const origin = item.origin ? `${item.origin} / ${item.name}` : item.name;
+		return flags.map((text) => ({ text, detector, origin, reason }));
+	}
+
+	/** A node that was not admitted, listed while there is room for it. */
+	private skip(
+		item: NodeItem,
+		status: 'skipped' | 'error',
+		reason: string,
+		size = item.size,
+		format: string = status
+	): void {
+		this.skipped += 1;
 		if (this.skipsListed >= RECURSION_SKIPS_LISTED) {
 			this.unlisted += 1;
-			return false;
+			const lost = item.mantis?.flags.length ?? 0;
+			this.findingsOmitted += lost;
+			this.findingsDropped ||= lost > 0;
+			return;
 		}
 		this.skipsListed += 1;
-		return true;
+		item.parent.children.push(this.line(item, size, status, reason, format));
 	}
 
-	keepFindings(findings: DerivedFinding[]): DerivedFinding[] {
-		const kept = findings.slice(0, this.findingsLeft);
-		this.findingsLeft -= kept.length;
-		this.findingsDropped ||= kept.length < findings.length;
+	/**
+	 * Room held back for the lines of nodes still to come, which always go. Each sends a name and
+	 * a format; an admitted one damage as well, a skipped one a reason.
+	 */
+	private reserve(): number {
+		const admitted = RECURSION_MAX_CHILDREN - this.analysed;
+		const listed = RECURSION_SKIPS_LISTED - this.skipsListed;
+		return admitted * (2 * NAME_LENGTH + DAMAGE_LENGTH) + listed * 3 * NAME_LENGTH;
+	}
+
+	/** A node's own strings always go, and count against what findings may use. */
+	charge(artifact: NestedArtifact): NestedArtifact {
+		this.charsLeft -=
+			artifact.name.length +
+			(artifact.reason?.length ?? 0) +
+			(artifact.damage?.length ?? 0) +
+			(artifact.format?.length ?? 0);
+		return artifact;
+	}
+
+	/** The findings there is room for, each cut to length, and a count of the rest. */
+	keep(findings: DerivedFinding[]): DerivedFinding[] {
+		const kept: DerivedFinding[] = [];
+		for (const finding of findings) {
+			const shown = {
+				text: cut(finding.text, FINDING_LENGTH),
+				detector: cut(finding.detector, NAME_LENGTH),
+				origin: finding.origin,
+				reason: cut(finding.reason, NAME_LENGTH)
+			};
+			const cost =
+				shown.text.length + shown.detector.length + shown.origin.length + shown.reason.length;
+			if (this.findingsLeft <= 0 || cost > this.charsLeft - this.reserve()) {
+				this.findingsOmitted += 1;
+				this.findingsDropped = true;
+				continue;
+			}
+			this.findingsLeft -= 1;
+			this.charsLeft -= cost;
+			kept.push(shown);
+		}
 		return kept;
 	}
-}
 
-type ChildSource = { name: string; source: 'zip' | 'carved'; offset: number; size: number };
+	private async visit(item: NodeItem): Promise<void> {
+		if (item.gone?.()) return;
+		const stopped = item.refused ?? this.refusal(item);
+		if (stopped) return this.skip(item, 'skipped', stopped);
 
-function childId({ source, offset }: ChildSource, depth: number): string {
-	return `${source}-${offset}-${depth}`;
-}
+		let opened: Opening;
+		try {
+			opened = item.open();
+		} catch (error: unknown) {
+			return this.skip(item, 'error', messageOf(error));
+		}
+		if (opened === null) return;
+		if (!('bytes' in opened)) return this.skip(item, opened.status, opened.reason);
 
-function skippedChild(
-	child: ChildSource,
-	depth: number,
-	status: 'skipped' | 'error',
-	reason: string,
-	format: string = status
-): NestedArtifact {
-	return {
-		id: childId(child, depth),
-		name: child.name,
-		source: child.source,
-		offset: child.offset,
-		format,
-		size: child.size,
-		depth,
-		status,
-		reason,
-		findings: [],
-		children: []
-	};
+		const { bytes, damage } = opened;
+		// One the budget can no longer take is skipped either way, and hashing it would copy
+		// all of it first.
+		const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes;
+		const earlier = bytes.length > room ? undefined : await this.seen.find(bytes);
+		if (earlier !== undefined) {
+			return this.skip(item, 'skipped', `duplicate of ${earlier}`, bytes.length, 'duplicate');
+		}
+		if (bytes.length > room) {
+			this.capped = true;
+			return this.skip(item, 'skipped', BUDGET_SPENT, bytes.length);
+		}
+		this.analysed += 1;
+		this.expandedBytes += bytes.length;
+
+		const origin = item.origin ? `${item.origin} / ${item.name}` : item.name;
+		await this.seen.add(bytes, origin);
+
+		let artifact: NestedArtifact;
+		try {
+			artifact = await readNode(this, item, bytes, origin, damage);
+		} catch (error: unknown) {
+			artifact = this.line(item, bytes.length, 'error', messageOf(error), 'error');
+		}
+		item.parent.children.push(artifact);
+	}
+
+	/**
+	 * A string for Mantis, unless it was peeled already or there is no room for it. Checked
+	 * here rather than when its turn comes, so a string repeated a thousand times costs once.
+	 */
+	private offer(
+		parent: NestedArtifact,
+		origin: string,
+		name: string,
+		content: string | Uint8Array,
+		own: boolean
+	): ProbeItem | null {
+		if (content.length < PROBE_MIN) return null;
+		// Past the limit in characters is past it in bytes, so a long string is never encoded.
+		if (content.length > PROBE_MAX) {
+			this.probesSkipped += 1;
+			this.tooLong += 1;
+			return null;
+		}
+		// Latin-1 keeps every byte apart, where UTF-8 would read all invalid ones as one.
+		const key = typeof content === 'string' ? content : new TextDecoder('latin1').decode(content);
+		if (this.peeled.has(key)) {
+			this.probesSkipped += 1;
+			return null;
+		}
+		const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+		if (bytes.length > PROBE_MAX) {
+			this.probesSkipped += 1;
+			this.tooLong += 1;
+			return null;
+		}
+		// A node's own bytes were charged when it was admitted, and the root's count toward nothing.
+		const cost = own ? 0 : bytes.length;
+		if (this.peeled.size >= PROBES_KEPT || cost > RECURSION_AGGREGATE_LIMIT - this.expandedBytes) {
+			this.probesSkipped += 1;
+			this.probesCapped += 1;
+			return null;
+		}
+		this.peeled.add(key);
+		this.expandedBytes += cost;
+		const text = typeof content === 'string' ? content : new TextDecoder().decode(content);
+		return { kind: 'probe', parent, origin, name: cut(name, NAME_LENGTH), text, bytes };
+	}
+
+	/**
+	 * A probe that decodes to nothing leaves no trace. A flag in its text as it stands is its
+	 * parent's, named by where the text was. What Mantis or an RSA attack makes of it becomes a
+	 * node, holding only the flags its input did not.
+	 */
+	private async probe(item: ProbeItem): Promise<void> {
+		if (this.late()) {
+			this.probesSkipped += 1;
+			return;
+		}
+		this.probes += 1;
+
+		const { flagTags } = this;
+		const written = new Set(scanFlags(item.bytes, flagTags).flags.map((flag) => flag.text));
+		// The root's own readers already report what its text says as it stands.
+		if (item.parent.depth > 0) {
+			const known = new Set(item.parent.findings.map((finding) => finding.text));
+			const fresh = [...written].filter((text) => !known.has(text));
+			item.parent.findings.push(
+				...this.keep(
+					fresh.map((text) => ({
+						text,
+						detector: item.name,
+						origin: item.origin,
+						reason: 'in the text as it stands'
+					}))
+				)
+			);
+		}
+
+		let made: { name: string; detector: string; bytes: Uint8Array; flags: string[] };
+		let rotated = false;
+		const rsa =
+			looksLikeRsa(item.text) && rsaSized(item.text)
+				? attack(item.text).recovered.find((found) => found.message !== undefined)
+				: undefined;
+		if (rsa?.message !== undefined) {
+			made = {
+				name: `${item.name}: ${rsa.attack}`,
+				detector: `RSA: ${rsa.attack}`,
+				bytes: Uint8Array.from(rsa.message, (char) => char.charCodeAt(0)),
+				flags: []
+			};
+		} else {
+			const { steps, bytes } = await unwrapText(item.bytes, flagTags);
+			if (steps.length === 0) return;
+			rotated = steps.every((step) => step.encoding.startsWith('ROT'));
+			const chain = steps.map((step) => step.encoding).join(' → ');
+			const final = JSON.parse(peel_encodings_for_tags(bytes, flagTags)) as PeelResult;
+			made = {
+				name: `${item.name}: ${chain}`,
+				detector: `Mantis: ${chain}`,
+				bytes,
+				flags: final.xor.flatMap((candidate) => candidate.flags)
+			};
+		}
+
+		const flags = [
+			...new Set([...scanFlags(made.bytes, flagTags).flags.map((flag) => flag.text), ...made.flags])
+		].filter((text) => !written.has(text));
+		// A rotation that turns up no flag is the scorer guessing on a short run of prose.
+		if (rotated && flags.length === 0) return;
+		const { bytes } = made;
+		await this.visit({
+			kind: 'node',
+			parent: item.parent,
+			origin: item.origin,
+			name: cut(made.name, NAME_LENGTH),
+			source: 'mantis',
+			offset: 0,
+			size: bytes.length,
+			open: () => ({ bytes, damage: null }),
+			mantis: {
+				detector: made.detector,
+				reason: item.name,
+				flags
+			}
+		});
+	}
+
+	/** Where an entry's bytes come from: what the root's pass kept, or a fresh read. */
+	private openEntry(
+		bytes: Uint8Array,
+		entry: ZipEntry,
+		read: (readonly [number, number])[]
+	): Opening {
+		let output = entry.bytes;
+		let damage = entry.readError ?? null;
+		if (!output) {
+			if (this.inflate.spent) {
+				this.capped = true;
+				return { status: 'skipped', reason: NOT_OPENED };
+			}
+			const found = readEntry(bytes, entry, this.inflate.streamLimit);
+			this.inflate.charge(found.output.length);
+			if (found.output.length === 0) {
+				return found.error ? { status: 'error', reason: found.error } : null;
+			}
+			output = found.output;
+			damage = damageOf(found);
+		}
+		if (!damage && entry.dataOffset !== null) {
+			read.push([entry.dataOffset, entry.dataOffset + (entry.readLength ?? entry.compressed)]);
+		}
+		return { bytes: output, damage };
+	}
+
+	/**
+	 * Queues everything a file holds, one of each kind in turn: entries, carved files and
+	 * strings for Mantis. So 300 entries can't spend every node before a carved file gets one.
+	 *
+	 * @param probing false for what Mantis made, whose own bytes are not handed to it again
+	 */
+	follow(
+		parent: NestedArtifact,
+		origin: string,
+		bytes: Uint8Array,
+		{ survey, structure, zip, sqlite }: Followed,
+		probing: boolean
+	): void {
+		const embedded = survey.magic.filter((hit) => hit.embedded && canRecurse(hit.label));
+		const strings: [string, string | Uint8Array][] = [];
+		if (probing && looksLikeText(bytes)) strings.push(['text', bytes]);
+		for (const chunk of structure?.text ?? []) {
+			if (!chunk.compressed) strings.push([`${chunk.kind} ${chunk.keyword}`, chunk.text]);
+		}
+		for (const value of survey.exif ?? []) {
+			if (value.textual) strings.push([`EXIF ${value.name}`, value.value]);
+		}
+		for (const comment of survey.jpegComments) strings.push(['JPEG comment', comment.text]);
+		if (zip) strings.push(['ZIP comment', zip.comment]);
+		for (const entry of zip?.entries ?? []) {
+			strings.push([`ZIP comment on ${entry.name}`, entry.comment]);
+		}
+		for (const table of sqlite?.tables ?? []) {
+			for (const cell of [...table.rows.flat(), ...table.deleted.flat()]) {
+				if (cell.kind === 'text') strings.push([`SQLite cell in ${table.name}`, cell.text]);
+			}
+		}
+
+		const probes = strings.flatMap(
+			([name, content]) => this.offer(parent, origin, name, content, content === bytes) ?? []
+		);
+		if (parent.depth >= RECURSION_MAX_DEPTH) {
+			if (embedded.length > 0 || (zip?.entries.length ?? 0) > 0) {
+				this.capped = true;
+				this.depthReached = true;
+			}
+			// What Mantis makes of these is listed as too deep, with the flags it holds.
+			this.queue.push(...probes);
+			return;
+		}
+
+		/** The stretches of this file that an entry read to its end, with nothing left over. */
+		const read: (readonly [number, number])[] = [];
+		const entries: NodeItem[] = [];
+		for (const entry of zip?.entries ?? []) {
+			const refused = whyNotOpened(entry, bytes.length) ?? undefined;
+			if (!refused && (entry.readLength ?? entry.compressed) === 0) continue;
+			entries.push({
+				kind: 'node',
+				parent,
+				origin,
+				name: cut(entry.name, NAME_LENGTH),
+				source: 'zip',
+				offset: entry.offset,
+				size: entry.uncompressed,
+				refused,
+				open: () => this.openEntry(bytes, entry, read)
+			});
+		}
+
+		// A signature inside something this archive already read was read when that was, and the
+		// signature at each of its own headers is only the archive itself again. A span a stream
+		// never reached proves nothing: broken or short deflate can claim to cover any bytes. So
+		// one inside what an entry claims waits until the entries have been read.
+		const headers = new Set(zip?.entries.map((entry) => entry.offset));
+		const claimed = spansHolding(
+			(zip?.entries ?? []).flatMap((entry) =>
+				entry.dataOffset === null
+					? []
+					: [[entry.dataOffset, entry.dataOffset + (entry.readLength ?? entry.compressed)] as const]
+			)
+		);
+		let inEntry: ReturnType<typeof spansHolding> | null = null;
+		const carved: NodeItem[] = [];
+		const later: NodeItem[] = [];
+		for (const hit of embedded) {
+			if (hit.offset + hit.length > bytes.length || headers.has(hit.offset)) continue;
+			const node: NodeItem = {
+				kind: 'node',
+				parent,
+				origin,
+				name: hit.label,
+				source: 'carved',
+				offset: hit.offset,
+				size: hit.length,
+				open: () => ({ bytes: bytes.subarray(hit.offset, hit.offset + hit.length), damage: null })
+			};
+			if (!claimed(hit.offset, hit.length)) carved.push(node);
+			else
+				later.push({
+					...node,
+					gone: () => (inEntry ??= spansHolding(read))(hit.offset, hit.length)
+				});
+		}
+
+		for (const item of interleave<NodeItem | ProbeItem>(entries, carved, probes)) {
+			this.queue.push(item);
+		}
+		for (const item of later) this.queue.push(item);
+	}
 }
 
 function canRecurse(label: string): boolean {
@@ -609,144 +1095,6 @@ function canRecurse(label: string): boolean {
 		'ZIP archive',
 		'PDF document'
 	].includes(label);
-}
-
-/**
- * Opens everything inside a file, within the walk's budgets, and hangs what it finds on
- * `artifact`. A file past any of them gets a line saying which, rather than vanishing.
- */
-async function descend(
-	artifact: NestedArtifact,
-	bytes: Uint8Array,
-	zip: ZipArchive | null,
-	survey: Survey,
-	flagTags: string,
-	context: RecursionContext,
-	depth: number,
-	origin: string
-): Promise<void> {
-	const next = depth + 1;
-	const skip = (
-		child: ChildSource,
-		status: 'skipped' | 'error',
-		reason: string,
-		format?: string
-	) => {
-		if (context.listSkip())
-			artifact.children.push(skippedChild(child, next, status, reason, format));
-	};
-
-	/** The checks every child goes through once its bytes are in hand. */
-	const analyse = async (child: ChildSource, raw: Uint8Array, damage: string | null) => {
-		// A child the budget can no longer take is skipped either way, and hashing it would
-		// copy all of it first.
-		const earlier =
-			raw.length > RECURSION_AGGREGATE_LIMIT - context.expandedBytes
-				? undefined
-				: await context.seen.find(raw);
-		if (earlier !== undefined) {
-			skip({ ...child, size: raw.length }, 'skipped', `duplicate of ${earlier}`, 'duplicate');
-			return;
-		}
-		if (!context.tryReserve(raw.length)) {
-			skip({ ...child, size: raw.length }, 'skipped', BUDGET_SPENT);
-			return;
-		}
-
-		try {
-			const found = await analyseInternal(child, raw, flagTags, context, next, origin);
-			if (damage) found.damage = found.damage ? `${damage}; ${found.damage}` : damage;
-			artifact.children.push(found);
-		} catch (error: unknown) {
-			const reason = error instanceof Error ? error.message : String(error);
-			artifact.children.push(skippedChild({ ...child, size: raw.length }, next, 'error', reason));
-		}
-	};
-
-	const atTheBottom = depth >= RECURSION_MAX_DEPTH;
-	const embedded = survey.magic.filter((hit) => hit.embedded && canRecurse(hit.label));
-	if (atTheBottom) {
-		if (embedded.length > 0 || (zip?.entries.length ?? 0) > 0) {
-			context.capped = true;
-			context.depthReached = true;
-		}
-		return;
-	}
-
-	/** The stretches of this file that an entry read to its end, with nothing left over. */
-	const read: (readonly [number, number])[] = [];
-
-	for (const entry of zip?.entries ?? []) {
-		const child: ChildSource = {
-			name: entry.name,
-			source: 'zip',
-			offset: entry.offset,
-			size: entry.uncompressed
-		};
-
-		const refused = whyNotOpened(entry, bytes.length);
-		if (refused) {
-			skip(child, 'skipped', refused);
-			continue;
-		}
-		if ((entry.readLength ?? entry.compressed) === 0) continue;
-
-		const stopped = context.refusal();
-		if (stopped) {
-			skip(child, 'skipped', stopped);
-			continue;
-		}
-
-		// What the root's own pass already opened and kept need not be opened twice.
-		let raw = depth === 0 ? entry.bytes : undefined;
-		let damage = depth === 0 ? (entry.readError ?? null) : null;
-		if (!raw) {
-			if (context.inflate.spent) {
-				context.capped = true;
-				skip(child, 'skipped', NOT_OPENED);
-				continue;
-			}
-			const found = readEntry(bytes, entry, context.inflate.streamLimit);
-			context.inflate.charge(found.output.length);
-			raw = found.output;
-			damage = damageOf(found);
-			if (raw.length === 0) {
-				if (found.error) skip(child, 'error', found.error);
-				continue;
-			}
-		}
-
-		await analyse(child, raw, damage);
-		if (!damage && entry.dataOffset !== null) {
-			read.push([entry.dataOffset, entry.dataOffset + (entry.readLength ?? entry.compressed)]);
-		}
-	}
-
-	// A signature inside something this archive already read was read when that was, and the
-	// signature at each of its own headers is only the archive itself again. A span a stream
-	// never reached proves nothing: broken or short deflate can claim to cover any bytes.
-	const headers = new Set(zip?.entries.map((entry) => entry.offset));
-	const inEntry = spansHolding(read);
-
-	for (const hit of embedded) {
-		if (hit.offset + hit.length > bytes.length) continue;
-		if (headers.has(hit.offset) || inEntry(hit.offset, hit.length)) continue;
-
-		const child: ChildSource = {
-			name: hit.label,
-			source: 'carved',
-			offset: hit.offset,
-			size: hit.length
-		};
-
-		const stopped = context.refusal();
-		if (stopped) {
-			skip(child, 'skipped', stopped);
-			continue;
-		}
-
-		await analyse(child, bytes.subarray(hit.offset, hit.offset + hit.length), null);
-	}
 }
 
 /** The readers of a nested file that can stop short or refuse it, named as a root's are. */
@@ -830,9 +1178,7 @@ function troubleIn(readers: ChildReaders, detectors: string[]): string | undefin
 
 	const named = said
 		.slice(0, TROUBLE_NAMED)
-		.map((reason) =>
-			reason.length > TROUBLE_LENGTH ? `${reason.slice(0, TROUBLE_LENGTH)}…` : reason
-		)
+		.map((reason) => cut(reason, TROUBLE_LENGTH))
 		.join('; ');
 	return said.length > TROUBLE_NAMED ? `${named}; and ${said.length - TROUBLE_NAMED} more` : named;
 }
@@ -856,27 +1202,45 @@ function spansHolding(
 }
 
 /**
- * Runs the full detector set on a file inside another and returns a compact summary.
- * Summary mode skips plane-wall thumbnails and spectrogram pixels.
+ * Runs the full detector set on a file inside another, queues what it holds, and returns a
+ * compact summary. Summary mode skips plane-wall thumbnails and spectrogram pixels. Text Mantis
+ * finished with is only its flags: the file readers have nothing to say about it.
  */
-async function analyseInternal(
-	child: ChildSource,
+async function readNode(
+	walk: Walk,
+	item: NodeItem,
 	bytes: Uint8Array,
-	flagTags: string,
-	context: RecursionContext,
-	depth: number,
-	parentOrigin: string
+	origin: string,
+	opened: string | null
 ): Promise<NestedArtifact> {
-	const { name, source: sourceKind, offset: sourceOffset } = child;
-	const origin = parentOrigin ? `${parentOrigin} / ${name}` : name;
-	await context.seen.add(bytes, origin);
+	const { flagTags } = walk;
+	const { name, source: sourceKind, offset: sourceOffset } = item;
+	const depth = item.parent.depth + 1;
 
 	const survey = JSON.parse(file_survey(bytes, flagTags)) as Survey;
+	const own = walk.made(item);
+	if (item.mantis && survey.format === null && looksLikeText(bytes)) {
+		const text = walk.charge({
+			id: walk.id(),
+			name,
+			source: sourceKind,
+			offset: sourceOffset,
+			format: 'text',
+			size: bytes.length,
+			depth,
+			status: 'analysed',
+			findings: [],
+			damage: opened ? cut(opened, DAMAGE_LENGTH) : undefined,
+			children: []
+		});
+		text.findings = walk.keep(own);
+		return text;
+	}
 	const walked = JSON.parse(png_structure(bytes, flagTags)) as Structure;
 	const structure = walked.signature ? walked : null;
 
 	if (structure) {
-		context.unopened += inflateTextChunks(bytes, structure, flagTags, context.inflate);
+		walk.unopened += inflateTextChunks(bytes, structure, flagTags, walk.inflate);
 	}
 
 	const wav = JSON.parse(wav_structure(bytes)) as WavStructure | WavError | null;
@@ -1077,7 +1441,7 @@ async function analyseInternal(
 	// database in an archive is as common as one on its own.
 	const pdf = JSON.parse(pdf_structure(bytes)) as PdfStructure | null;
 	if (pdf) {
-		context.unopened += inflatePdfStreams(bytes, pdf, flagTags, context.inflate);
+		walk.unopened += inflatePdfStreams(bytes, pdf, flagTags, walk.inflate);
 		for (const object of pdf.objects) {
 			for (const text of object.flags ?? []) {
 				findings.push({ text, detector: 'PDF stream', origin, reason: `object ${object.number}` });
@@ -1191,8 +1555,15 @@ async function analyseInternal(
 		}
 	}
 
-	const artifact: NestedArtifact = {
-		id: childId(child, depth),
+	const said = new Set(own.map((finding) => finding.text));
+	const damage = [
+		opened,
+		troubleIn({ survey, structure, wav, jpeg, zip, pdf, sqlite, pcap, gif }, detectors)
+	]
+		.filter((part) => part)
+		.join('; ');
+	const artifact = walk.charge({
+		id: walk.id(),
 		name,
 		source: sourceKind,
 		offset: sourceOffset,
@@ -1200,12 +1571,16 @@ async function analyseInternal(
 		size: bytes.length,
 		depth,
 		status: 'analysed',
-		findings: context.keepFindings([...findings, ...gifFindings]),
-		damage: troubleIn({ survey, structure, wav, jpeg, zip, pdf, sqlite, pcap, gif }, detectors),
+		findings: [],
+		damage: damage ? cut(damage, DAMAGE_LENGTH) : undefined,
 		children: []
-	};
+	});
+	artifact.findings = walk.keep([
+		...own,
+		...[...findings, ...gifFindings].filter((finding) => !said.has(finding.text))
+	]);
 
-	await descend(artifact, bytes, zip, survey, flagTags, context, depth, origin);
+	walk.follow(artifact, origin, bytes, { survey, structure, zip, sqlite }, !item.mantis);
 
 	return artifact;
 }
@@ -1214,14 +1589,6 @@ function countDamaged(artifact: NestedArtifact): number {
 	let count = artifact.damage || artifact.status === 'error' ? 1 : 0;
 	for (const child of artifact.children) {
 		count += countDamaged(child);
-	}
-	return count;
-}
-
-function countSkipped(artifact: NestedArtifact): number {
-	let count = artifact.status === 'skipped' ? 1 : 0;
-	for (const child of artifact.children) {
-		count += countSkipped(child);
 	}
 	return count;
 }
@@ -1433,9 +1800,9 @@ async function analyseRoot(
 
 	// The walk comes last and is held apart: what it opens can be built to take as long as
 	// it is given, and a failure part way through costs what it had not reached yet.
-	const context = new RecursionContext();
+	const walk = new Walk(flagTags);
 	// No child can be longer than the budget, so a root past it could match nothing.
-	if (bytes.length <= RECURSION_AGGREGATE_LIMIT) await context.seen.add(bytes, name);
+	if (bytes.length <= RECURSION_AGGREGATE_LIMIT) await walk.seen.add(bytes, name);
 	const top: NestedArtifact = {
 		id: 'root',
 		name,
@@ -1449,12 +1816,13 @@ async function analyseRoot(
 		children: []
 	};
 	try {
-		await descend(top, bytes, zip, survey, flagTags, context, 0, '');
+		walk.follow(top, '', bytes, { survey, structure, zip, sqlite }, true);
+		await walk.run();
 	} catch {
 		crashed.push('nested file');
 	}
 
-	const unopened = unopenedStreams + context.unopened;
+	const unopened = unopenedStreams + walk.unopened;
 	if (unopened > 0) {
 		notes.push(
 			`This file asks for more decompression than Trawl will do, so ${unopened.toLocaleString()} compressed ${unopened === 1 ? 'stream was' : 'streams were'} not opened. A flag inside one would not show here.`
@@ -1493,13 +1861,23 @@ async function analyseRoot(
 			`Trawl stopped reading local headers at ${zip.entries.length.toLocaleString()}. Entries the directory lists were still opened, and any others past that point were not found.`
 		);
 	}
-	if (context.clockRanOut) {
+	if (walk.tooLong > 0) {
 		notes.push(
-			'The time budget for nested files ran out, so the ones marked skipped were not analysed.'
+			`Mantis reads strings up to 256 KiB, and ${walk.tooLong.toLocaleString()} in this file ${walk.tooLong === 1 ? 'runs' : 'run'} longer, so Trawl did not try to decode ${walk.tooLong === 1 ? 'it' : 'them'}.`
 		);
-	} else if (context.capped) {
+	}
+	if (walk.probesCapped > 0) {
 		notes.push(
-			context.depthReached
+			`This file holds more strings than Trawl tries to decode, so ${walk.probesCapped.toLocaleString()} ${walk.probesCapped === 1 ? 'was' : 'were'} not tried.`
+		);
+	}
+	if (walk.clockRanOut) {
+		notes.push(
+			'The time budget for nested files ran out, so the ones marked skipped were not analysed and any strings still waiting were not decoded.'
+		);
+	} else if (walk.capped) {
+		notes.push(
+			walk.depthReached
 				? `Trawl opens files inside files down to ${RECURSION_MAX_DEPTH} levels, and this goes further. Analyse an entry on its own to carry on from there.`
 				: 'This file holds more nested files than Trawl analyses, so the ones marked skipped were not. Analyse an entry on its own to read it in full.'
 		);
@@ -1509,8 +1887,8 @@ async function analyseRoot(
 		structure?.flagsTruncated ||
 		pcap?.flagsTruncated ||
 		budget.flagsTruncated ||
-		context.inflate.flagsTruncated ||
-		context.findingsDropped
+		walk.inflate.flagsTruncated ||
+		walk.findingsDropped
 	) {
 		notes.push(FLAGS_CUT_SHORT);
 	}
@@ -1567,11 +1945,15 @@ async function analyseRoot(
 		audioError,
 		nested: {
 			roots: top.children,
-			analysed: context.childrenAnalysed,
-			skipped: countSkipped(top) + context.unlisted,
-			expandedBytes: context.expandedBytes,
-			capped: context.capped,
-			unlisted: context.unlisted
+			analysed: walk.analysed,
+			skipped: walk.skipped,
+			expandedBytes: walk.expandedBytes,
+			capped: walk.capped,
+			unlisted: walk.unlisted,
+			probes: walk.probes,
+			probesSkipped: walk.probesSkipped,
+			probesCapped: walk.probesCapped,
+			findingsOmitted: walk.findingsOmitted
 		},
 		gif
 	};
@@ -1755,6 +2137,21 @@ async function peelWithCompression(
 	initialBytes: Uint8Array,
 	flagTags: string
 ): Promise<PeelResult> {
+	const { steps, bytes } = await unwrapText(initialBytes, flagTags);
+	const final = JSON.parse(peel_encodings_for_tags(bytes, flagTags)) as PeelResult;
+	return {
+		...final,
+		depth: steps.length,
+		steps,
+		result: new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+	};
+}
+
+/** Every layer of encoding and compression, and the bytes left once they are off. */
+async function unwrapText(
+	initialBytes: Uint8Array,
+	flagTags: string
+): Promise<{ steps: PeelStep[]; bytes: Uint8Array }> {
 	const MAX_LAYERS = 6;
 	const seen = new SeenBytes<true>();
 
@@ -1822,13 +2219,7 @@ async function peelWithCompression(
 		if (remainingDepth <= 0) break;
 	}
 
-	const final = JSON.parse(peel_encodings_for_tags(currentBytes, flagTags)) as PeelResult;
-	return {
-		...final,
-		depth: allSteps.length,
-		steps: allSteps,
-		result: new TextDecoder('utf-8', { fatal: false }).decode(currentBytes)
-	};
+	return { steps: allSteps, bytes: currentBytes };
 }
 
 /** Requests answered from the file the worker holds rather than from what they carry. */

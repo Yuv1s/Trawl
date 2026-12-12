@@ -933,9 +933,11 @@ export type NestedArtifact = {
 	/** Stable across the analysis, and unique within it. */
 	id: string;
 	name: string;
-	/** Where the child came from inside its parent. */
-	source: 'zip' | 'carved';
-	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file. */
+	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
+	 *  made of a string in it. */
+	source: 'zip' | 'carved' | 'mantis';
+	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file, 0
+	 *  where it has no one place in the parent. */
 	offset: number;
 	format: string | null;
 	size: number;
@@ -963,6 +965,15 @@ export type NestedAnalysis = {
 	capped: boolean;
 	/** Skipped files past the number listed in `roots`, and counted in `skipped`. */
 	unlisted?: number;
+	/** Strings handed to Mantis, each once however often it turned up. */
+	probes?: number;
+	/** Strings not handed to it: a repeat, past 256 KiB, past the cap, or still waiting when the
+	 *  clock ran out. */
+	probesSkipped?: number;
+	/** The part of `probesSkipped` past the cap on strings per file. */
+	probesCapped?: number;
+	/** Findings left out to keep the result inside its budget. */
+	findingsOmitted?: number;
 };
 
 export type AnalysisRequest =
