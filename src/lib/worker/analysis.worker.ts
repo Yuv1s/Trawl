@@ -77,8 +77,13 @@ const SPECTROGRAM_WIDTH = 900;
 const CHI_STEPS_JPEG = 64;
 
 /** Kept so a plane or extraction request does not re-send the whole file, and does not
- *  decode the image a sixth time. */
-let cached: { bytes: Uint8Array; inflated: Uint8Array; image: DecodedPixels | null } | null = null;
+ *  decode the image a sixth time. `id` is the analysis that built it. */
+let cached: {
+	id: number;
+	bytes: Uint8Array;
+	inflated: Uint8Array;
+	image: DecodedPixels | null;
+} | null = null;
 
 /** Fraction of bytes a person could read, to tell text content from binary. */
 function printableRatio(bytes: Uint8Array): number {
@@ -610,7 +615,7 @@ function canRecurse(label: string): boolean {
  * Opens everything inside a file, within the walk's budgets, and hangs what it finds on
  * `artifact`. A file past any of them gets a line saying which, rather than vanishing.
  */
-function descend(
+async function descend(
 	artifact: NestedArtifact,
 	bytes: Uint8Array,
 	zip: ZipArchive | null,
@@ -619,7 +624,7 @@ function descend(
 	context: RecursionContext,
 	depth: number,
 	origin: string
-): void {
+): Promise<void> {
 	const next = depth + 1;
 	const skip = (
 		child: ChildSource,
@@ -632,8 +637,13 @@ function descend(
 	};
 
 	/** The checks every child goes through once its bytes are in hand. */
-	const analyse = (child: ChildSource, raw: Uint8Array, damage: string | null) => {
-		const earlier = context.seen.find(raw);
+	const analyse = async (child: ChildSource, raw: Uint8Array, damage: string | null) => {
+		// A child the budget can no longer take is skipped either way, and hashing it would
+		// copy all of it first.
+		const earlier =
+			raw.length > RECURSION_AGGREGATE_LIMIT - context.expandedBytes
+				? undefined
+				: await context.seen.find(raw);
 		if (earlier !== undefined) {
 			skip({ ...child, size: raw.length }, 'skipped', `duplicate of ${earlier}`, 'duplicate');
 			return;
@@ -644,7 +654,7 @@ function descend(
 		}
 
 		try {
-			const found = analyseInternal(child, raw, flagTags, context, next, origin);
+			const found = await analyseInternal(child, raw, flagTags, context, next, origin);
 			if (damage) found.damage = found.damage ? `${damage}; ${found.damage}` : damage;
 			artifact.children.push(found);
 		} catch (error: unknown) {
@@ -706,7 +716,7 @@ function descend(
 			}
 		}
 
-		analyse(child, raw, damage);
+		await analyse(child, raw, damage);
 		if (!damage && entry.dataOffset !== null) {
 			read.push([entry.dataOffset, entry.dataOffset + (entry.readLength ?? entry.compressed)]);
 		}
@@ -735,7 +745,7 @@ function descend(
 			continue;
 		}
 
-		analyse(child, bytes.subarray(hit.offset, hit.offset + hit.length), null);
+		await analyse(child, bytes.subarray(hit.offset, hit.offset + hit.length), null);
 	}
 }
 
@@ -849,17 +859,17 @@ function spansHolding(
  * Runs the full detector set on a file inside another and returns a compact summary.
  * Summary mode skips plane-wall thumbnails and spectrogram pixels.
  */
-function analyseInternal(
+async function analyseInternal(
 	child: ChildSource,
 	bytes: Uint8Array,
 	flagTags: string,
 	context: RecursionContext,
 	depth: number,
 	parentOrigin: string
-): NestedArtifact {
+): Promise<NestedArtifact> {
 	const { name, source: sourceKind, offset: sourceOffset } = child;
 	const origin = parentOrigin ? `${parentOrigin} / ${name}` : name;
-	context.seen.add(bytes, origin);
+	await context.seen.add(bytes, origin);
 
 	const survey = JSON.parse(file_survey(bytes, flagTags)) as Survey;
 	const walked = JSON.parse(png_structure(bytes, flagTags)) as Structure;
@@ -1195,7 +1205,7 @@ function analyseInternal(
 		children: []
 	};
 
-	descend(artifact, bytes, zip, survey, flagTags, context, depth, origin);
+	await descend(artifact, bytes, zip, survey, flagTags, context, depth, origin);
 
 	return artifact;
 }
@@ -1359,7 +1369,7 @@ async function analyseRoot(
 	let pixelError = pixels.error;
 
 	// Held whatever happened above
-	const held = { bytes, inflated: pixels.inflated, image: null as DecodedPixels | null };
+	const held = { id, bytes, inflated: pixels.inflated, image: null as DecodedPixels | null };
 	cached = held;
 
 	if (pixelError === null) {
@@ -1424,7 +1434,8 @@ async function analyseRoot(
 	// The walk comes last and is held apart: what it opens can be built to take as long as
 	// it is given, and a failure part way through costs what it had not reached yet.
 	const context = new RecursionContext();
-	context.seen.add(bytes, name);
+	// No child can be longer than the budget, so a root past it could match nothing.
+	if (bytes.length <= RECURSION_AGGREGATE_LIMIT) await context.seen.add(bytes, name);
 	const top: NestedArtifact = {
 		id: 'root',
 		name,
@@ -1437,11 +1448,11 @@ async function analyseRoot(
 		findings: [],
 		children: []
 	};
-	attempt(
-		'nested file',
-		() => descend(top, bytes, zip, survey, flagTags, context, 0, ''),
-		undefined
-	);
+	try {
+		await descend(top, bytes, zip, survey, flagTags, context, 0, '');
+	} catch {
+		crashed.push('nested file');
+	}
 
 	const unopened = unopenedStreams + context.unopened;
 	if (unopened > 0) {
@@ -1753,8 +1764,8 @@ async function peelWithCompression(
 
 	while (remainingDepth > 0) {
 		// A layer that decodes to itself is a cycle, so stop and return what we have.
-		if (seen.find(currentBytes)) break;
-		seen.add(currentBytes, true);
+		if (await seen.find(currentBytes)) break;
+		await seen.add(currentBytes, true);
 
 		// Run packed Rust text peel with remaining depth
 		const { json, tail } = await mantisPackedPass(currentBytes, flagTags, remainingDepth);
@@ -1820,7 +1831,21 @@ async function peelWithCompression(
 	};
 }
 
+/** Requests answered from the file the worker holds rather than from what they carry. */
+const READS_CACHE = new Set<AnalysisRequest['kind']>([
+	'plane',
+	'extract',
+	'extractPalette',
+	'extractJpeg',
+	'extractAudio',
+	'patchIhdr'
+]);
+
 function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
+	if (READS_CACHE.has(request.kind) && cached?.id !== request.id) {
+		return Promise.resolve({ id: request.id, status: 'stale' });
+	}
+
 	switch (request.kind) {
 		case 'analyse':
 			return analyseRoot(request.id, request.name, new Uint8Array(request.bytes), request.flagTags);
@@ -1855,10 +1880,15 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 	}
 }
 
+/** The request running now. The walk awaits, and the next request waits for it rather than
+ *  running in its middle, so each finds the cache the one before it left. */
+let queue = Promise.resolve();
+
 self.addEventListener('message', (event: MessageEvent<AnalysisRequest>) => {
 	const request = event.data;
 
-	handle(request)
+	queue = queue
+		.then(() => handle(request))
 		.then((response) => self.postMessage(response))
 		.catch((error: unknown) => {
 			const detail =

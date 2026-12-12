@@ -4,6 +4,7 @@
 	import { flagTagsParameter, matchesFlagTag, readFlagTags, writeFlagTags } from '$lib/flag-config';
 	import { writeupMarkdown } from '$lib/analysis/writeup';
 	import AnalysisWorker from '$lib/worker/analysis.worker?worker';
+	import { Supervisor } from '$lib/worker/supervisor';
 	import DropSurface from '$lib/components/DropSurface.svelte';
 	import WebRecon from '$lib/components/WebRecon.svelte';
 	import PeelPanel from '$lib/components/PeelPanel.svelte';
@@ -54,13 +55,12 @@
 		COLOR_TYPES,
 		isHeaderError,
 		isJpegError,
-		type AnalysisRequest,
 		type AnalysisResponse,
 		type KeyAttempt,
 		type PeelResult
 	} from '$lib/worker/protocol';
 
-	/** Plane, extract, peel and patch responses update a panel or start something
+	/** Plane, extract, peel, patch and stale responses update a panel or start something
 	 *  else; none of them become the file-analysis state. */
 	type Analysis = Exclude<
 		AnalysisResponse,
@@ -69,6 +69,7 @@
 		| { status: 'peel' }
 		| { status: 'keyed' }
 		| { status: 'patched' }
+		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
 
@@ -86,10 +87,19 @@
 	let view = $state.raw<View>({ phase: 'idle' });
 	let activeTool = $state('flags');
 	let selectedChunk = $state(-1);
-	let openPlane = $state<{ channel: number; bit: number; pixels: Uint8Array | null } | null>(null);
-	let extracted = $state<{ label: string; text: string } | null>(null);
+	let openPlane = $state<{
+		channel: number;
+		bit: number;
+		pixels: Uint8Array | null;
+		failed?: string;
+	} | null>(null);
+	let extracted = $state<
+		{ label: string; text: string } | { failed: string } | { waiting: true } | null
+	>(null);
 	/** A key somebody typed, and what each cipher made of it. */
-	let keyed = $state<{ key: string; attempts: KeyAttempt[] } | null>(null);
+	let keyed = $state<
+		{ key: string; attempts: KeyAttempt[] } | { failed: string } | { waiting: true } | null
+	>(null);
 
 	let showTourPrompt = $state(false);
 	let tourPending = $state(false);
@@ -108,26 +118,24 @@
 		return `${/^[aeiou]/i.test(format) ? 'an' : 'a'} ${format}`;
 	}
 
-	let worker: Worker | null = null;
 	let ticket = 0;
 	let loaded = new Uint8Array();
-	/** Whether the worker is on a job that could hang, as anything reading a file can. */
-	let running = false;
-	let watchdog: ReturnType<typeof setTimeout> | undefined;
+	const supervisor = new Supervisor(() => new AnalysisWorker(), {
+		answer: received,
+		lost: (why) =>
+			unanswered(
+				why === 'error'
+					? 'The analysis engine could not start. Check your connection, reload the page and try again.'
+					: 'This took more than three minutes, so Trawl stopped. A file can be built to make the analysis run forever.'
+			)
+	});
 
-	/** Far longer than any honest file takes, and short enough to notice a hang. */
-	const TIME_LIMIT = 180_000;
-
-	function stopWorker() {
-		clearTimeout(watchdog);
-		running = false;
-		worker?.terminate();
-		worker = null;
-	}
-
-	function jobDone() {
-		clearTimeout(watchdog);
-		running = false;
+	/** Tells whatever is waiting on the worker that no answer is coming. A finished result stays. */
+	function unanswered(detail: string) {
+		if (view.phase === 'working') showFailure(view.name, detail);
+		else if (openPlane && !openPlane.pixels) openPlane = { ...openPlane, failed: detail };
+		if (extracted && 'waiting' in extracted) extracted = { failed: detail };
+		if (keyed && 'waiting' in keyed) keyed = { failed: detail };
 	}
 
 	function showFailure(name: string, detail: string) {
@@ -186,118 +194,82 @@
 		return structure ? 'chunks' : 'strings';
 	}
 
-	function ensureWorker(): Worker {
-		if (!worker) {
-			worker = new AnalysisWorker();
-			worker.addEventListener('message', (event: MessageEvent<AnalysisResponse>) => {
-				const result = event.data;
-				if (result.id !== ticket) return;
+	function received(result: AnalysisResponse) {
+		if (result.id !== ticket) return;
 
-				if (result.status === 'keyed') {
-					jobDone();
-					keyed = { key: result.key, attempts: result.attempts };
-					return;
-				}
-
-				if (result.status === 'patched') {
-					jobDone();
-					analyseBytes(result.bytes, result.name);
-					return;
-				}
-
-				if (result.status === 'peel') {
-					jobDone();
-					view = { phase: 'text', input: result.input, peel: result.peel, rsa: result.rsa };
-					return;
-				}
-
-				if (result.status === 'plane') {
-					if (openPlane?.channel === result.channel && openPlane?.bit === result.bit) {
-						openPlane = { ...openPlane, pixels: result.pixels };
-					}
-					return;
-				}
-
-				if (result.status === 'extract') {
-					// Non-printable bytes become dots so a binary payload stays legible
-					// as a shape rather than filling the pane with control characters.
-					const text = Array.from(result.bytes, (b) =>
-						b === 10 || b === 13 || (b >= 0x20 && b < 0x7f) ? String.fromCharCode(b) : '.'
-					)
-						.join('')
-						.replace(/\.{80,}/g, (run) => `${'.'.repeat(24)} [${run.length} unreadable bytes] `);
-
-					extracted = { label: result.label, text };
-					return;
-				}
-
-				jobDone();
-				view = { phase: 'done', result, bytes: loaded };
-				openPlane = null;
-				extracted = null;
-				if (result.status !== 'ok') return;
-
-				selectedChunk = result.structure?.chunks[0]?.offset ?? -1;
-				activeTool = openingTool(result);
-			});
-
-			// The worker script itself failed, so no response will ever come. Drop it
-			// so the next attempt starts a fresh one.
-			worker.addEventListener('error', () => {
-				stopWorker();
-				if (view.phase === 'working') {
-					showFailure(
-						view.name,
-						'The analysis engine could not start. Check your connection, reload the page and try again.'
-					);
-				}
-			});
+		if (result.status === 'stale') {
+			// The worker was replaced since this file was read, so it no longer holds it.
+			unanswered('Trawl had to restart and no longer has this file loaded. Drop it again.');
+			return;
 		}
-		return worker;
-	}
 
-	function post(request: AnalysisRequest) {
-		const long =
-			request.kind === 'analyse' ||
-			request.kind === 'peel' ||
-			request.kind === 'withKey' ||
-			request.kind === 'patchIhdr';
-		// The job still running may be hung, and the worker would never reach this one.
-		if (long && running) stopWorker();
+		if (result.status === 'keyed') {
+			keyed = { key: result.key, attempts: result.attempts };
+			return;
+		}
 
-		ensureWorker().postMessage(request);
-		if (!long) return;
+		if (result.status === 'patched') {
+			analyseBytes(result.bytes, result.name);
+			return;
+		}
 
-		running = true;
-		clearTimeout(watchdog);
-		watchdog = setTimeout(() => {
-			if (request.id !== ticket) return;
-			stopWorker();
-			if (view.phase === 'working') {
-				showFailure(
-					view.name,
-					'This took more than three minutes, so Trawl stopped. A file can be built to make the analysis run forever.'
-				);
+		if (result.status === 'peel') {
+			view = { phase: 'text', input: result.input, peel: result.peel, rsa: result.rsa };
+			return;
+		}
+
+		if (result.status === 'plane') {
+			if (openPlane?.channel === result.channel && openPlane?.bit === result.bit) {
+				openPlane = { ...openPlane, pixels: result.pixels };
 			}
-		}, TIME_LIMIT);
+			return;
+		}
+
+		if (result.status === 'extract') {
+			// Non-printable bytes become dots so a binary payload stays legible
+			// as a shape rather than filling the pane with control characters.
+			const text = Array.from(result.bytes, (b) =>
+				b === 10 || b === 13 || (b >= 0x20 && b < 0x7f) ? String.fromCharCode(b) : '.'
+			)
+				.join('')
+				.replace(/\.{80,}/g, (run) => `${'.'.repeat(24)} [${run.length} unreadable bytes] `);
+
+			extracted = { label: result.label, text };
+			return;
+		}
+
+		view = { phase: 'done', result, bytes: loaded };
+		openPlane = null;
+		extracted = null;
+		if (result.status !== 'ok') return;
+
+		selectedChunk = result.structure?.chunks[0]?.offset ?? -1;
+		activeTool = openingTool(result);
 	}
 
 	function acceptText(text: string) {
 		const id = ++ticket;
 		keyed = null;
 		view = { phase: 'working', name: 'pasted text' };
-		post({ kind: 'peel', id, text, flagTags: flagTagsString() });
+		supervisor.post({ kind: 'peel', id, text, flagTags: flagTagsString() });
 	}
 
 	/** Applies a key the reader already has, which no amount of text would give up. */
 	function requestKey(key: string) {
 		if (view.phase !== 'text') return;
-		keyed = null;
-		post({ kind: 'withKey', id: ticket, text: view.input, key, flagTags: flagTagsString() });
+		keyed = { waiting: true };
+		supervisor.post({
+			kind: 'withKey',
+			id: ticket,
+			text: view.input,
+			key,
+			flagTags: flagTagsString()
+		});
 	}
 
 	async function accept(file: File) {
 		const id = ++ticket;
+		supervisor.abandon();
 		if (file.size === 0) {
 			showFailure(file.name, 'This file is empty, so there is nothing to analyse.');
 			return;
@@ -324,7 +296,13 @@
 		view = { phase: 'working', name };
 
 		loaded = bytes.slice();
-		post({ kind: 'analyse', id, name, bytes: loaded.buffer, flagTags: flagTagsString() });
+		supervisor.post({
+			kind: 'analyse',
+			id,
+			name,
+			bytes: loaded.buffer,
+			flagTags: flagTagsString()
+		});
 	}
 
 	/** The last part of a URL's path, readable, for naming what it points at. */
@@ -353,6 +331,7 @@
 
 		const name = fileNameOf(address);
 		const id = ++ticket;
+		supervisor.abandon();
 		view = { phase: 'working', name };
 
 		const token = getScannerToken();
@@ -467,7 +446,7 @@
 		flagTags = readFlagTags();
 		// Started now so the worker and the wasm are already loaded if the network
 		// goes away, which is what keeps an open tab working offline.
-		ensureWorker();
+		supervisor.start();
 
 		const code = new URLSearchParams(window.location.search).get('analyse');
 		if (code) void analyseFromScanner(code);
@@ -492,7 +471,7 @@
 
 	function requestPlane(channel: number, bit: number) {
 		openPlane = { channel, bit, pixels: null };
-		post({ kind: 'plane', id: ticket, channel, bit });
+		supervisor.post({ kind: 'plane', id: ticket, channel, bit });
 	}
 
 	function repairIhdr() {
@@ -501,11 +480,11 @@
 		if (!repair) return;
 
 		const name = `${view.result.name} · repaired`;
-		const id = ++ticket;
 		view = { phase: 'working', name };
-		post({
+		// The worker patches the file it holds, and holds it under the analysis's id.
+		supervisor.post({
 			kind: 'patchIhdr',
-			id,
+			id: ticket,
 			name,
 			width: repair.recoveredWidth,
 			height: repair.recoveredHeight
@@ -513,18 +492,18 @@
 	}
 
 	function requestExtract(channels: string, bit: number, msbFirst: boolean, columnMajor: boolean) {
-		extracted = null;
-		post({ kind: 'extract', id: ticket, channels, bit, msbFirst, columnMajor });
+		extracted = { waiting: true };
+		supervisor.post({ kind: 'extract', id: ticket, channels, bit, msbFirst, columnMajor });
 	}
 
 	function requestExtractPalette(msbFirst: boolean) {
-		extracted = null;
-		post({ kind: 'extractPalette', id: ticket, msbFirst });
+		extracted = { waiting: true };
+		supervisor.post({ kind: 'extractPalette', id: ticket, msbFirst });
 	}
 
 	function requestExtractJpeg(includeDc: boolean, msbFirst: boolean) {
-		extracted = null;
-		post({ kind: 'extractJpeg', id: ticket, includeDc, msbFirst });
+		extracted = { waiting: true };
+		supervisor.post({ kind: 'extractJpeg', id: ticket, includeDc, msbFirst });
 	}
 
 	function requestExtractAudio(
@@ -533,17 +512,14 @@
 		bit: number,
 		msbFirst: boolean
 	) {
-		extracted = null;
-		post({ kind: 'extractAudio', id: ticket, label, channelIndex, bit, msbFirst });
+		extracted = { waiting: true };
+		supervisor.post({ kind: 'extractAudio', id: ticket, label, channelIndex, bit, msbFirst });
 	}
 
 	function reset() {
 		// Anything still running belongs to the file being left behind.
 		ticket += 1;
-		if (running) {
-			stopWorker();
-			ensureWorker();
-		}
+		supervisor.abandon();
 		keyed = null;
 		openPlane = null;
 		extracted = null;

@@ -55,6 +55,9 @@ export default defineConfig({
 			}
 		})
 	],
+	// Cargo's build output holds over a thousand folders, and on Windows watching them all
+	// stalls the server long enough that a browser test session times out before it connects.
+	server: { watch: { ignored: ['**/trawl-core/target/**', '**/trawl-scan/target/**'] } },
 	test: {
 		expect: { requireAssertions: true },
 		projects: [

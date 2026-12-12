@@ -25,7 +25,70 @@ describe('the analysis worker', () => {
 		});
 	}
 
+	/** Sends every request at once and waits for an answer to each. */
+	function answers(...requests: AnalysisRequest[]): Promise<AnalysisResponse[]> {
+		return new Promise((resolve, reject) => {
+			const got: AnalysisResponse[] = [];
+			worker.onerror = (event) => reject(new Error(event.message));
+			worker.onmessage = (event: MessageEvent<AnalysisResponse>) => {
+				got.push(event.data);
+				if (got.length === requests.length) resolve(got);
+			};
+			for (const request of requests) worker.postMessage(request);
+		});
+	}
+
+	const png = () =>
+		encodePng(WIDTH, HEIGHT, 2, new Uint8Array(WIDTH * HEIGHT * 3).fill(120)).slice().buffer;
+
 	afterEach(() => worker.terminate());
+
+	it('answers a plane request sent mid-analysis after the analysis', async () => {
+		worker = new AnalysisWorker();
+
+		const [first, second] = await answers(
+			{ kind: 'analyse', id: 1, name: 'a.png', bytes: png(), flagTags: '' },
+			{ kind: 'plane', id: 1, channel: 0, bit: 0 }
+		);
+
+		expect(first.status).toBe('ok');
+		expect(second.status).toBe('plane');
+	});
+
+	it('answers the request after one that throws', async () => {
+		worker = new AnalysisWorker();
+		const text = new TextEncoder().encode('no pixels here').buffer;
+
+		const [analysed, plane, peeled] = await answers(
+			{ kind: 'analyse', id: 1, name: 'a.txt', bytes: text, flagTags: '' },
+			{ kind: 'plane', id: 1, channel: 0, bit: 0 },
+			{ kind: 'peel', id: 2, text: 'aGVsbG8=', flagTags: '' }
+		);
+
+		expect(analysed.status).toBe('ok');
+		expect(plane).toMatchObject({ id: 1, status: 'error', detail: 'No decoded image is loaded.' });
+		expect(peeled).toMatchObject({ id: 2, status: 'peel' });
+	});
+
+	it('will not read the file it holds for a request from an earlier analysis', async () => {
+		worker = new AnalysisWorker();
+
+		const replies = await answers(
+			{ kind: 'analyse', id: 1, name: 'a.png', bytes: png(), flagTags: '' },
+			{ kind: 'analyse', id: 2, name: 'b.png', bytes: png(), flagTags: '' },
+			{ kind: 'plane', id: 1, channel: 0, bit: 0 },
+			{ kind: 'patchIhdr', id: 1, name: 'a.png', width: 1, height: 1 },
+			{ kind: 'plane', id: 2, channel: 0, bit: 0 }
+		);
+
+		expect(replies.map((r) => `${r.id} ${r.status}`)).toEqual([
+			'1 ok',
+			'2 ok',
+			'1 stale',
+			'1 stale',
+			'2 plane'
+		]);
+	});
 
 	it('repairs a PNG whose header lies about its height, then reads it cleanly', async () => {
 		worker = new AnalysisWorker();
@@ -44,7 +107,7 @@ describe('the analysis worker', () => {
 
 		const patched = await send({
 			kind: 'patchIhdr',
-			id: 2,
+			id: 1,
 			name: 'cut.png',
 			width: repair!.recoveredWidth,
 			height: repair!.recoveredHeight
@@ -82,12 +145,12 @@ describe('the analysis worker', () => {
 		expect(response.sweep).not.toBeNull();
 	});
 
-	it('reports a patch with no file loaded instead of analysing nothing', async () => {
+	it('answers a patch with no file loaded as stale instead of analysing nothing', async () => {
 		worker = new AnalysisWorker();
 
 		const response = await send({ kind: 'patchIhdr', id: 1, name: 'x', width: 1, height: 1 });
 
-		expect(response.status).toBe('error');
+		expect(response.status).toBe('stale');
 	});
 
 	it('reads a flag out of a deleted database row, cell by cell', async () => {

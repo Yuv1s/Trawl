@@ -29,7 +29,8 @@
 		/** Why nothing ran, when nothing ran. */
 		blocked: string;
 		error: string | null;
-		extracted: { label: string; text: string } | null;
+		/** `waiting` until the worker answers; `failed` says why it never will. */
+		extracted: { label: string; text: string } | { failed: string } | { waiting: true } | null;
 		onpeel?: (text: string) => void;
 	} = $props();
 </script>
@@ -80,7 +81,9 @@
 		{/each}
 	</ul>
 
-	{#if extracted}
+	{#if extracted && 'failed' in extracted}
+		<p class="clear extracted" role="status">{extracted.failed}</p>
+	{:else if extracted && 'text' in extracted}
 		<section class="extracted">
 			<div class="extracted-head">
 				<h3 class="label">Full extraction · {extracted.label}</h3>

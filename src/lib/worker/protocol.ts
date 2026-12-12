@@ -1047,6 +1047,9 @@ export type AnalysisResponse =
 	| { id: number; status: 'plane'; channel: number; bit: number; pixels: Uint8Array }
 	| { id: number; status: 'extract'; label: string; bytes: Uint8Array }
 	| { id: number; status: 'patched'; name: string; bytes: Uint8Array }
+	/** A request for a file the worker no longer holds: `id` is not the analysis that built
+	 *  its cache, so it was not read. */
+	| { id: number; status: 'stale' }
 	| { id: number; status: 'error'; name: string; size: number; detail: string };
 
 export const CHANNEL_NAMES = ['R', 'G', 'B', 'A'];

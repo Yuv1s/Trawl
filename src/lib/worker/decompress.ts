@@ -91,22 +91,6 @@ export async function boundedInflate(
 	return out;
 }
 
-/**
- * Deterministic fingerprint: first 64 bytes, last 64 bytes, and the length. It says where
- * to look and proves nothing, since two files can share all three and differ in between.
- * `SeenBytes` compares what is behind it before calling anything a duplicate.
- */
-export function fingerprint(bytes: Uint8Array): string {
-	const len = bytes.length;
-	const head = bytes.slice(0, 64);
-	const tail = bytes.slice(Math.max(0, len - 64));
-	let h = 0;
-	for (const b of head) h = (h * 1315423911) ^ b;
-	for (const b of tail) h = (h * 1315423911) ^ b;
-	h = (h * 1315423911) ^ len;
-	return `${len}:${h >>> 0}`;
-}
-
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i += 1) {
@@ -118,22 +102,41 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * Files already seen, each with a label to report it by.
  *
- * The bytes are held by reference and compared in full on a matching fingerprint. A
- * fingerprint alone lets a decoy with the right head, tail and length stand in for the
- * real file and get that one thrown away as a duplicate of it.
+ * Keyed on a SHA-256 of the whole content, worked out once per buffer, and compared in
+ * full on a matching digest. A key built from the length, head and tail let a file pack
+ * hundreds of streams into one bucket and force a full compare of each against the rest.
+ * `crypto.subtle.digest` copies what it hashes, so a caller keeps big buffers out. Where it is
+ * missing (a page served over plain http) or fails, the key falls back to the length alone:
+ * every match is still compared in full, so the answer stays right and only gets slower.
  */
 export class SeenBytes<T> {
-	private readonly byFingerprint = new Map<string, { bytes: Uint8Array; label: T }[]>();
+	private readonly byDigest = new Map<string, { bytes: Uint8Array; label: T }[]>();
+	private readonly digests = new WeakMap<Uint8Array, Promise<string>>();
 
-	find(bytes: Uint8Array): T | undefined {
-		return this.byFingerprint.get(fingerprint(bytes))?.find((seen) => sameBytes(seen.bytes, bytes))
+	private digest(bytes: Uint8Array): Promise<string> {
+		let digest = this.digests.get(bytes);
+		if (!digest) {
+			digest = Promise.resolve()
+				.then(() => crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
+				.then(
+					// 32 characters, so never equal to a length written out in digits.
+					(hash) => String.fromCharCode(...new Uint8Array(hash)),
+					() => String(bytes.length)
+				);
+			this.digests.set(bytes, digest);
+		}
+		return digest;
+	}
+
+	async find(bytes: Uint8Array): Promise<T | undefined> {
+		return this.byDigest.get(await this.digest(bytes))?.find((seen) => sameBytes(seen.bytes, bytes))
 			?.label;
 	}
 
-	add(bytes: Uint8Array, label: T): void {
-		const key = fingerprint(bytes);
-		const bucket = this.byFingerprint.get(key);
+	async add(bytes: Uint8Array, label: T): Promise<void> {
+		const key = await this.digest(bytes);
+		const bucket = this.byDigest.get(key);
 		if (bucket) bucket.push({ bytes, label });
-		else this.byFingerprint.set(key, [{ bytes, label }]);
+		else this.byDigest.set(key, [{ bytes, label }]);
 	}
 }

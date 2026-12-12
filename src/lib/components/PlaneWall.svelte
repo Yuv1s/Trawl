@@ -14,7 +14,8 @@
 		error: string | null;
 		width: number;
 		height: number;
-		open: { channel: number; bit: number; pixels: Uint8Array | null } | null;
+		/** `failed` says why the plane will not arrive. */
+		open: { channel: number; bit: number; pixels: Uint8Array | null; failed?: string } | null;
 		onopen: (channel: number, bit: number) => void;
 		onclose: () => void;
 	} = $props();
@@ -78,7 +79,11 @@
 			</div>
 		{:else}
 			<div class="building" aria-live="polite">
-				<span class="label">Building plane at full resolution</span>
+				{#if open.failed}
+					<p>{open.failed}</p>
+				{:else}
+					<span class="label">Building plane at full resolution</span>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -244,5 +249,9 @@
 		border: 1px solid var(--rule);
 		background: var(--ground);
 		text-align: center;
+	}
+
+	.building p {
+		margin: 0;
 	}
 </style>

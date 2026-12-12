@@ -1,12 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import {
-	assertZlibHeader,
-	boundedInflate,
-	compressionOf,
-	fingerprint,
-	isGzip,
-	SeenBytes
-} from './decompress';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
 async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
 	const stream = new Blob([bytes as Uint8Array<ArrayBuffer>])
@@ -110,24 +103,6 @@ describe('bounded inflation', () => {
 	});
 });
 
-describe('fingerprint', () => {
-	it('is deterministic over identical bytes', () => {
-		expect(fingerprint(text(PLAIN))).toBe(fingerprint(text(PLAIN)));
-	});
-
-	it('distinguishes different lengths and contents', () => {
-		expect(fingerprint(text(PLAIN))).not.toBe(fingerprint(text(PLAIN + '!')));
-		expect(fingerprint(text(PLAIN))).not.toBe(fingerprint(text('another string entirely')));
-	});
-
-	it('differentiates byte order within a window', () => {
-		// Same length, same multiset, different order: fingerprints must differ.
-		const a = text('aaaabbbb');
-		const b = text('aaaabbba');
-		expect(fingerprint(a)).not.toBe(fingerprint(b));
-	});
-});
-
 describe('files already seen', () => {
 	/** The same head, tail and length, and one byte different in between. */
 	function differsInTheMiddle(byte: number): Uint8Array {
@@ -136,27 +111,71 @@ describe('files already seen', () => {
 		return bytes;
 	}
 
-	it('does not call a file a duplicate because it has the same fingerprint', () => {
+	it('does not call a file a duplicate because it has the same head, tail and length', async () => {
 		const first = differsInTheMiddle(1);
 		const second = differsInTheMiddle(2);
-		expect(fingerprint(first)).toBe(fingerprint(second));
 
 		const seen = new SeenBytes<string>();
-		seen.add(first, 'first');
-		expect(seen.find(second)).toBeUndefined();
+		await seen.add(first, 'first');
+		expect(await seen.find(second)).toBeUndefined();
 
-		seen.add(second, 'second');
-		expect(seen.find(first)).toBe('first');
-		expect(seen.find(second)).toBe('second');
+		await seen.add(second, 'second');
+		expect(await seen.find(first)).toBe('first');
+		expect(await seen.find(second)).toBe('second');
 	});
 
-	it('recognises the same bytes in another buffer', () => {
+	it('recognises the same bytes in another buffer', async () => {
 		const seen = new SeenBytes<string>();
-		seen.add(differsInTheMiddle(1), 'first');
-		expect(seen.find(differsInTheMiddle(1))).toBe('first');
+		await seen.add(differsInTheMiddle(1), 'first');
+		expect(await seen.find(differsInTheMiddle(1))).toBe('first');
 	});
 
-	it('has nothing to say about a file it has not seen', () => {
-		expect(new SeenBytes<string>().find(differsInTheMiddle(1))).toBeUndefined();
+	it('has nothing to say about a file it has not seen', async () => {
+		expect(await new SeenBytes<string>().find(differsInTheMiddle(1))).toBeUndefined();
+	});
+
+	describe('when the browser will not hash', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it.each([
+			[
+				'has no crypto.subtle',
+				() => {
+					throw new TypeError('crypto.subtle is undefined');
+				}
+			],
+			['cannot copy the bytes', () => Promise.reject(new RangeError('out of memory'))]
+		])('still tells files apart when it %s', async (_, failing) => {
+			vi.spyOn(crypto.subtle, 'digest').mockImplementation(failing);
+			const seen = new SeenBytes<string>();
+
+			await seen.add(differsInTheMiddle(1), 'first');
+
+			expect(await seen.find(differsInTheMiddle(1))).toBe('first');
+			expect(await seen.find(differsInTheMiddle(2))).toBeUndefined();
+		});
+	});
+
+	it('keeps 300 streams of one length, head and tail apart, without comparing each to the rest', async () => {
+		const length = 1 << 16;
+		const streams = Array.from({ length: 300 }, (_, i) => {
+			const bytes = new Uint8Array(length).fill(7);
+			bytes[length - 66] = i >> 8;
+			bytes[length - 65] = i & 0xff;
+			return bytes;
+		});
+		const seen = new SeenBytes<number>();
+
+		const started = performance.now();
+		for (const [i, bytes] of streams.entries()) {
+			expect(await seen.find(bytes)).toBeUndefined();
+			await seen.add(bytes, i);
+		}
+		const took = performance.now() - started;
+
+		for (const [i, bytes] of streams.entries()) expect(await seen.find(bytes.slice())).toBe(i);
+		expect(took).toBeLessThan(1_000);
 	});
 });

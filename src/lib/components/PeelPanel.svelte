@@ -15,7 +15,8 @@
 		input: string;
 		peel: PeelResult;
 		rsa: Report | null;
-		keyed: { key: string; attempts: KeyAttempt[] } | null;
+		/** `waiting` until the worker answers; `failed` says why it never will. */
+		keyed: { key: string; attempts: KeyAttempt[] } | { failed: string } | { waiting: true } | null;
 		onkey: (key: string) => void;
 		onreset: () => void;
 	} = $props();
@@ -216,7 +217,9 @@
 			</div>
 		{/if}
 
-		{#if keyed}
+		{#if keyed && 'failed' in keyed}
+			<p class="clear keyed-failed" role="status">{keyed.failed}</p>
+		{:else if keyed && 'attempts' in keyed}
 			<ul class="attempts">
 				{#each keyed.attempts as attempt, i (i)}
 					<li class:found={attempt.flags.length > 0}>
@@ -1576,6 +1579,10 @@
 		.keylist .preview {
 			grid-column: 1 / -1;
 		}
+	}
+
+	.keyed-failed {
+		margin-top: var(--s4);
 	}
 
 	.attempts {
