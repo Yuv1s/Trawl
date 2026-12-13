@@ -25,7 +25,9 @@ import init, {
 	binary_structure,
 	registry_hive,
 	sqlite_database,
+	sqlite_blob,
 	pcap_capture,
+	pcap_stream,
 	gif_frame_analysis
 } from '$lib/wasm/trawl_core';
 import type {
@@ -364,6 +366,7 @@ function inflatePdfStreams(
 		if (found.output.length === 0) continue;
 
 		stream.decoded = found.output.length;
+		stream.file = formatOf(found.output, flagTags) ?? undefined;
 		if (budget.keep(Math.min(found.output.length, TEXT_PREVIEW))) {
 			stream.text = preview(found.output, TEXT_PREVIEW);
 		}
@@ -373,6 +376,11 @@ function inflatePdfStreams(
 	}
 
 	return unopened;
+}
+
+/** The format `bytes` open with, read from their start alone. */
+function formatOf(bytes: Uint8Array, flagTags: string): string | null {
+	return (JSON.parse(file_survey(bytes.subarray(0, 64), flagTags)) as Survey).format;
 }
 
 /**
@@ -601,6 +609,10 @@ type Lead = {
 	source: NestedArtifact['source'];
 	signature: boolean;
 	readable: number;
+	/** The whole file's length, for one a reader held: it gets a stream's room, not a sweep's. */
+	size?: number;
+	/** What its reader already said went wrong with it, such as a PDF stream cut short. */
+	damage?: string;
 	extract: (limit: number) => Uint8Array;
 };
 
@@ -1058,16 +1070,26 @@ class Walk {
 			this.capped = true;
 			return { status: 'skipped', reason: BUDGET_SPENT };
 		}
-		let bytes = lead.extract(Math.min(EXTRACT_LIMIT, room));
+		let bytes = lead.extract(
+			Math.min(lead.size === undefined ? EXTRACT_LIMIT : STREAM_LIMIT, room)
+		);
 		if (bytes.length === 0) return null;
+		const { size } = lead;
+		let damage =
+			lead.damage ??
+			(size !== undefined && size > bytes.length
+				? `only ${bytes.length.toLocaleString()} of ${size.toLocaleString()} bytes were read`
+				: null);
 		if (lead.signature) {
 			const { magic } = JSON.parse(file_survey(bytes, this.flagTags)) as Survey;
 			const whole = magic.find((hit) => hit.offset === 0 && hit.bounded);
+			// The file ended inside what was read, so whatever was left unread came after it.
+			if (whole) damage = null;
 			// A copy, so the tail past the file is let go.
 			if (whole && whole.length < bytes.length) bytes = bytes.slice(0, whole.length);
 		}
 		this.expandedBytes += bytes.length;
-		return { bytes, damage: null };
+		return { bytes, damage };
 	}
 
 	/**
@@ -1250,6 +1272,55 @@ function leadsOf(
 	return leads;
 }
 
+/** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
+ *  TCP directions and blobs. Each is read again from the file when its turn comes. */
+function heldLeads(
+	bytes: Uint8Array,
+	pdf: PdfStructure | null,
+	sqlite: SqliteDatabase | null,
+	pcap: PcapCapture | null
+): Lead[] {
+	const leads: Lead[] = [];
+	for (const { number, stream } of pdf?.objects ?? []) {
+		if (!stream?.file) continue;
+		const { offset, length, filter } = stream;
+		leads.push({
+			name: `PDF object ${number}`,
+			source: 'pdf',
+			signature: true,
+			readable: stream.decoded ?? 0,
+			size: stream.decoded ?? 0,
+			damage: stream.error,
+			extract: (limit) =>
+				unpackOpened(pdf_stream(bytes.subarray(offset, offset + length), filter, limit)).output
+		});
+	}
+	for (const { src, dst, printable, embeddedFile, bytes: shown, carried } of pcap?.streams ?? []) {
+		if (printable >= 0.85 && embeddedFile === null) continue;
+		leads.push({
+			name: `TCP ${src} to ${dst}`,
+			source: 'tcp',
+			signature: embeddedFile !== null,
+			readable: carried ?? shown,
+			size: carried ?? shown,
+			extract: (limit) => pcap_stream(bytes, src, dst, limit)
+		});
+	}
+	for (const table of sqlite?.tables ?? []) {
+		for (const { rowid, column, size, page, cell } of table.files ?? []) {
+			leads.push({
+				name: `SQLite blob in ${table.name}, row ${rowid}, column ${table.columns[column] ?? column}`,
+				source: 'sqlite',
+				signature: true,
+				readable: size,
+				size,
+				extract: (limit) => sqlite_blob(bytes, page, cell, column, limit)
+			});
+		}
+	}
+	return leads;
+}
+
 function canRecurse(label: string): boolean {
 	return [
 		'PNG image',
@@ -1411,6 +1482,15 @@ async function readNode(
 	const wav = JSON.parse(wav_structure(bytes)) as WavStructure | WavError | null;
 	const zip = JSON.parse(zip_structure(bytes)) as ZipArchive | null;
 
+	// The readers that only find a flag once they have read the format. A capture or a
+	// database in an archive is as common as one on its own.
+	const pdf = JSON.parse(pdf_structure(bytes)) as PdfStructure | null;
+	if (pdf) walk.unopened += inflatePdfStreams(bytes, pdf, flagTags, walk.inflate);
+	const sqlite = JSON.parse(sqlite_database(bytes, flagTags)) as SqliteDatabase | null;
+	if (sqlite) flagSqliteCells(sqlite, flagTags);
+	if (sqlite?.filesCapped) walk.capped = true;
+	const pcap = JSON.parse(pcap_capture(bytes, flagTags)) as PcapCapture | null;
+
 	const aes = JSON.parse(aes_probe(withInflatedText(bytes, structure), flagTags)) as AesSolved[];
 	const jpeg = JSON.parse(jpeg_stego(bytes, SWEEP_BYTES, CHI_STEPS_JPEG, flagTags)) as
 		JpegStego | JpegError | null;
@@ -1475,7 +1555,10 @@ async function readNode(
 	let streams: Stream[];
 	try {
 		const swept = { sweep, jpeg, paletteStego, audio };
-		streams = walk.streams(depth, leadsOf(bytes, pixels.inflated, image, swept));
+		streams = walk.streams(depth, [
+			...leadsOf(bytes, pixels.inflated, image, swept),
+			...heldLeads(bytes, pdf, sqlite, pcap)
+		]);
 	} finally {
 		image?.free();
 	}
@@ -1609,32 +1692,21 @@ async function readNode(
 		}
 	}
 
-	// The readers that only find a flag once they have read the format. A capture or a
-	// database in an archive is as common as one on its own.
-	const pdf = JSON.parse(pdf_structure(bytes)) as PdfStructure | null;
-	if (pdf) {
-		walk.unopened += inflatePdfStreams(bytes, pdf, flagTags, walk.inflate);
-		for (const object of pdf.objects) {
-			for (const text of object.flags ?? []) {
-				findings.push({ text, detector: 'PDF stream', origin, reason: `object ${object.number}` });
-			}
+	for (const object of pdf?.objects ?? []) {
+		for (const text of object.flags ?? []) {
+			findings.push({ text, detector: 'PDF stream', origin, reason: `object ${object.number}` });
 		}
 	}
 
-	const sqlite = JSON.parse(sqlite_database(bytes, flagTags)) as SqliteDatabase | null;
-	if (sqlite) {
-		flagSqliteCells(sqlite, flagTags);
-		for (const found of sqlite.flags ?? []) {
-			findings.push({
-				text: found.text,
-				detector: 'SQLite cell',
-				origin,
-				reason: `${found.deleted ? 'deleted row' : 'row'} in ${found.table}`
-			});
-		}
+	for (const found of sqlite?.flags ?? []) {
+		findings.push({
+			text: found.text,
+			detector: 'SQLite cell',
+			origin,
+			reason: `${found.deleted ? 'deleted row' : 'row'} in ${found.table}`
+		});
 	}
 
-	const pcap = JSON.parse(pcap_capture(bytes, flagTags)) as PcapCapture | null;
 	for (const stream of pcap?.streams ?? []) {
 		for (const text of stream.flags) {
 			findings.push({
@@ -1973,6 +2045,7 @@ async function analyseRoot(
 	// The walk comes last and is held apart: what it opens can be built to take as long as
 	// it is given, and a failure part way through costs what it had not reached yet.
 	const walk = new Walk(flagTags);
+	if (sqlite?.filesCapped) walk.capped = true;
 	// No child can be longer than the budget, so a root past it could match nothing.
 	if (bytes.length <= RECURSION_AGGREGATE_LIMIT) await walk.seen.add(bytes, name);
 	const top: NestedArtifact = {
@@ -1990,7 +2063,10 @@ async function analyseRoot(
 	try {
 		// The root's image stays held for the page, so its streams can come out here.
 		const swept = { sweep, jpeg, paletteStego, audio };
-		const streams = walk.streams(0, leadsOf(bytes, pixels.inflated, held.image, swept));
+		const streams = walk.streams(0, [
+			...leadsOf(bytes, pixels.inflated, held.image, swept),
+			...heldLeads(bytes, pdf, sqlite, pcap)
+		]);
 		walk.follow(top, '', bytes, { survey, structure, zip, sqlite, streams }, true);
 		await walk.run();
 	} catch {

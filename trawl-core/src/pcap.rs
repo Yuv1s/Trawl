@@ -727,8 +727,9 @@ fn window_start(runs: &[Run], limit: usize) -> Option<i64> {
 /// shown: a retransmission carries the same bytes anyway, and a keep-alive probe carries
 /// one junk byte a position behind the data it follows, which must not overwrite it.
 /// Anything outside the window is dropped from this, and not from the search for flags.
-fn reassemble(file: &[u8], segments: &Segments, limit: usize) -> Vec<u8> {
-    let Some(base) = window_start(&runs(segments), limit) else {
+/// The window starts where one of `window` bytes would, and runs on for `limit`.
+fn reassemble(file: &[u8], segments: &Segments, window: usize, limit: usize) -> Vec<u8> {
+    let Some(base) = window_start(&runs(segments), window) else {
         return Vec::new();
     };
     let Some(&(first, _, _)) = segments.parts.first() else {
@@ -1044,7 +1045,7 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
     let mut streams: Vec<Stream> = Vec::new();
     for (_, (src_ip, sp, dst_ip, dp), segments) in flows {
         let limit = MAX_STREAM_BYTES.min(budget.max(FLOW_ALLOWANCE));
-        let buf = reassemble(data, &segments, limit);
+        let buf = reassemble(data, &segments, limit, limit);
         if buf.is_empty() {
             continue;
         }
@@ -1120,6 +1121,29 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
         flags_truncated,
         overlays_capped,
     })
+}
+
+/// One direction of a TCP connection laid out as [`read`] lays it out, up to `limit` bytes,
+/// where `read` shows a window of it. Named by the endpoints `read` gave it.
+pub fn stream(data: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
+    let Some((frames, ..)) = parse_pcap(data).or_else(|| parse_pcapng(data)) else {
+        return Vec::new();
+    };
+    let mut segments = Segments::default();
+    for frame in &frames {
+        if let Some(d) = decode(data, frame)
+            && d.transport == "TCP"
+            && d.payload_len > 0
+            && let Some(seq) = d.seq
+            && endpoint(&d.src_ip, d.src_port) == src
+            && endpoint(&d.dst_ip, d.dst_port) == dst
+        {
+            segments.parts.push((seq, d.payload_at, d.payload_len));
+        }
+    }
+    // shortcut: anchored as `read` anchors a full window, and `read` narrows its window only once
+    // its 64 MiB of windows run low (over 250 flows). Exact would need the base in the JSON.
+    reassemble(data, &segments, MAX_STREAM_BYTES, limit)
 }
 
 pub fn json(data: &[u8], tags: &[String]) -> String {

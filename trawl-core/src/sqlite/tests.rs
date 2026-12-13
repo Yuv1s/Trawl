@@ -468,14 +468,18 @@ fn a_long_cell_is_still_cut_for_display() {
 fn overflowing(head: &str, length: usize, tail: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut body = head.as_bytes().to_vec();
     body.resize(length, b'x');
+    spilling(&body, 13, tail)
+}
 
+/// [`overflowing`] for any body, as text (13) or a blob (12).
+fn spilling(body: &[u8], kind: u64, tail: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut types = Vec::new();
     types.extend_from_slice(&varint_of(0));
-    types.extend_from_slice(&varint_of(length as u64 * 2 + 13));
+    types.extend_from_slice(&varint_of(body.len() as u64 * 2 + kind));
     types.extend_from_slice(&varint_of(tail.len() as u64 * 2 + 13));
     let mut payload = varint_of(1 + types.len() as u64);
     payload.extend_from_slice(&types);
-    payload.extend_from_slice(&body);
+    payload.extend_from_slice(body);
     payload.extend_from_slice(tail.as_bytes());
 
     let db = Db {
@@ -1206,4 +1210,58 @@ fn json_output_is_well_formed() {
     assert!(out.contains("\"carol\""));
 
     assert_eq!(json(b"not a db"), "null");
+}
+
+#[test]
+fn reads_a_blob_that_opens_as_a_file_whole_across_its_overflow_pages() {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..20_000u32).map(|i| (i % 251) as u8));
+    let (cell, chain) = spilling(&png, 12, "t");
+    let rows = Leaf::new(PAGE, 0)
+        .live(&leaf_cell(41, &[Cell::Null, Cell::Text("not a file"), Cell::Text("t")]))
+        .live(&cell)
+        .build();
+    let file = spilled_database(rows, chain);
+
+    let db = read(&file).unwrap();
+    let files = &db.tables[0].files;
+    assert_eq!(files.len(), 1);
+    let found = &files[0];
+    assert_eq!((found.rowid, found.column, found.format, found.size), (42, 1, "PNG image", png.len()));
+
+    assert_eq!(blob(&file, found.page, found.cell, found.column, 1 << 20), png);
+    assert_eq!(blob(&file, found.page, found.cell, found.column, 100), png[..100]);
+    assert!(blob(&file, found.page, found.cell, 2, 1 << 20).is_empty(), "text is not a blob");
+    assert!(blob(&file, 99, found.cell, found.column, 1 << 20).is_empty());
+    assert!(blob(b"not a database", 2, 0, 1, 1 << 20).is_empty());
+    assert!(crate::json::is_well_formed(&json(&file)));
+}
+
+#[test]
+fn lists_at_most_64_blobs_as_files_and_says_when_more_were_left_out() {
+    let blobs = |count: u64| {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\0\0\0\0\0";
+        let serial = varint_of(png.len() as u64 * 2 + 12);
+        let mut rows = Leaf::new(PAGE, 0);
+        for rowid in 1..=count {
+            let mut record = varint_of(1 + serial.len() as u64);
+            record.extend_from_slice(&serial);
+            record.extend_from_slice(png);
+            let mut cell = varint_of(record.len() as u64);
+            cell.extend_from_slice(&varint_of(rowid));
+            cell.extend_from_slice(&record);
+            rows = rows.live(&cell);
+        }
+        one_table("CREATE TABLE notes (data BLOB)", rows.build())
+    };
+
+    let all = read(&blobs(64)).unwrap();
+    assert_eq!(all.tables[0].files.len(), 64);
+    assert!(!all.files_capped);
+
+    let capped = blobs(65);
+    let db = read(&capped).unwrap();
+    assert_eq!(db.tables[0].files.len(), 64);
+    assert!(db.files_capped);
+    assert!(json(&capped).contains("\"filesCapped\":true"));
 }

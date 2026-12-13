@@ -533,6 +533,27 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      the budget before their siblings are opened, but that is the agreed bound doing its job,
      and the Astra review of the slice can weigh it. Streams past depth 8 are not listed, as
      entries and carved files there are not.
+   - **Decided while building step 3b** (2026-12-13, after two subagent reviews). The walk also
+     follows files the PDF, capture and database readers hold whole where their JSON shows only a
+     start: an inflated PDF stream that opens as a file, a TCP direction that is binary or starts
+     with a signature, and a blob that opens as a file. Each is read again from its parent when its
+     turn comes: a TCP direction by its two endpoints, a blob by its page and cell. A TCP direction
+     is laid out from where the shown window starts, so a stray early segment cannot bury the file's
+     signature; the two can differ only once a capture's 64 MiB of windows run low. A held file
+     gets a stream's 16 MiB rather than a sweep's 1 MiB, since a ZIP over a megabyte in an HTTP
+     download is the usual case, and says how much of it was read when it was cut, unless the file
+     ended inside what was. A PDF stream's own note, such as a cut at 16 MiB or a broken deflate,
+     goes on the file it held (found by a Sonnet confirmation of these fixes). A database lists at most 64 such blobs and says when it left some out,
+     which marks the walk capped. Only filtered PDF streams get a format; an unfiltered one sits in
+     the file as it is, where carving finds it. A held file is not probed for the text it starts
+     with, since it is a file and not a message running on into a cover. Not taken: listing a blob
+     that fits its page beside its carve (carving follows only PNG, BMP, GIF, RIFF, JPEG, ZIP and
+     PDF, so a gzip, capture, SQLite or 7z blob that fits a page is reachable only through `files`,
+     and a bounded twin shows as a duplicate); looking for blobs past row 200 that fit their page
+     (they sit whole in the file, where carving finds what it follows); charging `values_of` (the
+     same bound as `record_flags`); and grouping `pcap_stream` calls, which re-parse the capture per
+     lead (16 at most, each the linear parse the reader already did once). Measure `stream` on 500K
+     frames in release first, and group only if it is slow.
 
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on

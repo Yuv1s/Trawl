@@ -509,9 +509,9 @@ fn gaps_across_many_connections_stay_inside_the_budget() {
     let segments = Segments {
         parts: vec![(0, 0, 1), (MAX_STREAM_BYTES as u32 - 1, 1, 1)],
     };
-    assert_eq!(reassemble(b"xy", &segments, MAX_STREAM_BYTES).len(), MAX_STREAM_BYTES);
-    assert_eq!(reassemble(b"xy", &segments, 1).len(), 1);
-    assert!(reassemble(b"xy", &segments, 0).is_empty());
+    assert_eq!(reassemble(b"xy", &segments, MAX_STREAM_BYTES, MAX_STREAM_BYTES).len(), MAX_STREAM_BYTES);
+    assert_eq!(reassemble(b"xy", &segments, 1, 1).len(), 1);
+    assert!(reassemble(b"xy", &segments, 0, 0).is_empty());
 }
 
 fn tagged(names: &[&str]) -> Vec<String> {
@@ -872,4 +872,44 @@ fn json_is_well_formed() {
         ],
     );
     assert!(crate::json::is_well_formed(&json(&file, &[])));
+}
+
+#[test]
+fn lays_out_one_whole_direction_up_to_a_limit() {
+    let sent: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let mut frames: Vec<Vec<u8>> = sent
+        .chunks(60_000)
+        .enumerate()
+        .map(|(i, part)| tcp_frame(SRV, CLI, 80, 5000, 1 + i as u32 * 60_000, part))
+        .collect();
+    frames.push(tcp_frame(CLI, SRV, 5000, 80, 1, b"GET /file HTTP/1.1\r\n"));
+    let file = pcap_file(1, &frames);
+
+    let cap = read(&file, &[]).unwrap();
+    let shown = cap.streams.iter().find(|s| s.src == "10.0.0.1:80").unwrap();
+    assert_eq!(shown.bytes, MAX_STREAM_BYTES);
+
+    assert_eq!(stream(&file, "10.0.0.1:80", "10.0.0.9:5000", 1 << 20), sent);
+    let limited = stream(&file, "10.0.0.1:80", "10.0.0.9:5000", 100 << 10);
+    assert_eq!(limited, sent[..100 << 10]);
+    assert_eq!(stream(&file, "10.0.0.9:5000", "10.0.0.1:80", 1 << 20), b"GET /file HTTP/1.1\r\n");
+    assert!(stream(&file, "10.0.0.9:5000", "10.0.0.1:81", 1 << 20).is_empty());
+    assert!(stream(b"not a capture", "a", "b", 1 << 20).is_empty());
+}
+
+#[test]
+fn a_whole_direction_starts_where_the_shown_window_does() {
+    // One stray byte well before the file: a window wider than the shown one would reach
+    // back to it and bury the file's signature behind hundreds of kilobytes of nothing.
+    let mut sent = b"\x89PNG\r\n\x1a\n".to_vec();
+    sent.extend((0..100_000u32).map(|i| (i % 251) as u8));
+    let mut frames = vec![tcp_frame(SRV, CLI, 80, 5000, 1, b"z")];
+    for (i, part) in sent.chunks(50_000).enumerate() {
+        frames.push(tcp_frame(SRV, CLI, 80, 5000, 600_001 + i as u32 * 50_000, part));
+    }
+    let file = pcap_file(1, &frames);
+
+    let cap = read(&file, &[]).unwrap();
+    assert_eq!(cap.streams[0].embedded_file, Some("PNG image"));
+    assert_eq!(stream(&file, "10.0.0.1:80", "10.0.0.9:5000", 16 << 20), sent);
 }

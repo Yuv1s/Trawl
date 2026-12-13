@@ -393,6 +393,13 @@ pub fn sqlite_database(file: &[u8], tags: &str) -> String {
     sqlite::json_for_tags(file, &tag_list(tags))
 }
 
+/// A blob `sqlite_database` listed in a table's `files`, up to `limit` bytes: a cell shows
+/// only its first 24.
+#[wasm_bindgen]
+pub fn sqlite_blob(file: &[u8], page: u32, cell: usize, column: usize, limit: usize) -> Vec<u8> {
+    sqlite::blob(file, page, cell, column, limit)
+}
+
 /// What a packet capture carried, as JSON, or null when the file is neither a
 /// classic pcap nor a pcapng.
 ///
@@ -405,6 +412,13 @@ pub fn sqlite_database(file: &[u8], tags: &str) -> String {
 #[wasm_bindgen]
 pub fn pcap_capture(file: &[u8], tags: &str) -> String {
     pcap::json(file, &tag_list(tags))
+}
+
+/// One reassembled TCP direction of a capture, up to `limit` bytes, named by the endpoints
+/// `pcap_capture` gave it. The JSON carries only a window of it, as text.
+#[wasm_bindgen]
+pub fn pcap_stream(file: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
+    pcap::stream(file, src, dst, limit)
 }
 
 /// Applies a key somebody already has, across every cipher that takes one.

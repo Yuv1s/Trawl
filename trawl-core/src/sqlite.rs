@@ -63,6 +63,10 @@ struct Budget {
     scanned: usize,
     /// Pages visited.
     pages: usize,
+    /// Blobs listed as files, across every table.
+    files: usize,
+    /// Set when a blob that opens as a file went unlisted because `files` ran out.
+    files_capped: bool,
 }
 
 /// See [`Budget::values`]. A cell shows 240 bytes, so a row of them can keep far more
@@ -78,6 +82,8 @@ impl Budget {
             compared: 256 << 20,
             scanned: 256 << 20,
             pages: 1 << 22,
+            files: 64,
+            files_capped: false,
         }
     }
 }
@@ -111,6 +117,19 @@ pub struct Table {
     /// Flags in the live rows, each value searched whole. A value only shows its first
     /// 240 bytes, and one that spills across pages does not sit together in the file.
     pub flags: Vec<String>,
+    /// Blobs in live rows that open as a file, which a cell shows 24 bytes of.
+    pub files: Vec<Blob>,
+}
+
+/// A blob that opens as a file, and where its row is, for [`blob`] to read it whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub rowid: i64,
+    pub column: usize,
+    pub format: &'static str,
+    pub size: usize,
+    pub page: u32,
+    pub cell: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +146,8 @@ pub struct Database {
     /// True when a live cell could not be searched to its end, because a budget ran out,
     /// or its overflow chain was cut or ran past what one record is given.
     pub flags_truncated: bool,
+    /// True when a blob that opens as a file was left out of every table's `files`.
+    pub files_capped: bool,
 }
 
 /// A SQLite varint: one to nine big-endian bytes, each but the ninth giving
@@ -407,7 +428,7 @@ impl Db<'_> {
         depth: usize,
         seen: &mut HashSet<u32>,
         pages: &mut usize,
-        visit: &mut impl FnMut(&[u8], usize),
+        visit: &mut impl FnMut(u32, &[u8], usize),
     ) {
         if depth > MAX_DEPTH || *pages == 0 || !seen.insert(page) {
             return;
@@ -424,7 +445,7 @@ impl Db<'_> {
 
         match kind {
             // Leaf table page: the rows live here.
-            0x0d => visit(bytes, head),
+            0x0d => visit(page, bytes, head),
             // Interior table page: pointers to children, then a rightmost pointer.
             0x05 => {
                 let Some(cells) = be_u16(bytes, head + 3) else {
@@ -1117,7 +1138,7 @@ fn read_schema(db: &Db, budget: &mut Budget) -> (Vec<SchemaRow>, usize) {
         cap: MAX_SQL_BYTES,
     };
 
-    db.walk_leaves(1, 0, &mut seen, &mut pages, &mut |page, head| {
+    db.walk_leaves(1, 0, &mut seen, &mut pages, &mut |_, page, head| {
         for off in live_cell_offsets(page, head) {
             let Some(cell) = db.read_cell(page, off, short, budget) else {
                 continue;
@@ -1223,6 +1244,25 @@ fn record_flags(
     }
 }
 
+/// Each value of a record, as its serial type and as much of its bytes as the payload holds.
+fn values_of(payload: &[u8]) -> impl Iterator<Item = (i64, &[u8])> {
+    let (header_len, mut at) = varint(payload, 0)
+        .and_then(|(len, at)| Some((usize::try_from(len).ok()?, at)))
+        .unwrap_or((0, 0));
+    let mut body = header_len;
+    std::iter::from_fn(move || {
+        // Past the end of the body every value is empty, however many the header lists.
+        if at >= header_len || body >= payload.len() {
+            return None;
+        }
+        let (serial, used) = varint(payload, at)?;
+        at += used;
+        let start = body.min(payload.len());
+        body = body.saturating_add(serial_len(serial)?);
+        Some((serial, &payload[start..body.min(payload.len())]))
+    })
+}
+
 /// One table's rows, walked out of its b-tree.
 fn read_table(db: &Db, row: SchemaRow, tags: &[String], budget: &mut Budget) -> (Table, bool) {
     let columns = columns_from_sql(&row.sql);
@@ -1237,12 +1277,13 @@ fn read_table(db: &Db, row: SchemaRow, tags: &[String], budget: &mut Budget) -> 
     let mut deleted = Vec::new();
     let mut row_count = 0;
     let mut flags = CellFlags::default();
+    let mut files = Vec::new();
 
     if row.rootpage != 0 {
         let mut seen = HashSet::new();
         let mut pages = MAX_PAGES_WALKED.min(budget.pages);
         let walked = pages;
-        db.walk_leaves(row.rootpage, 0, &mut seen, &mut pages, &mut |page, head| {
+        db.walk_leaves(row.rootpage, 0, &mut seen, &mut pages, &mut |number, page, head| {
             // Every cell the page lists is a row, whatever else about it can be read.
             // Past the cap nothing is decoded, so counting a large table stays cheap, except
             // what a scan of the raw file cannot read: a record in pieces, and UTF-16BE text,
@@ -1264,6 +1305,22 @@ fn read_table(db: &Db, row: SchemaRow, tags: &[String], budget: &mut Budget) -> 
                 };
                 record_flags(&payload, db.encoding, tags, budget, &mut flags);
                 flags.truncated |= !whole;
+                for (column, (serial, value)) in values_of(&payload).enumerate() {
+                    if budget.files_capped {
+                        break;
+                    }
+                    if serial >= 12 && serial % 2 == 0
+                        && let Some(format) = bytes::identify(value)
+                    {
+                        if budget.files == 0 {
+                            budget.files_capped = true;
+                            break;
+                        }
+                        budget.files -= 1;
+                        let size = serial_len(serial).unwrap_or(value.len());
+                        files.push(Blob { rowid, column, format, size, page: number, cell: off });
+                    }
+                }
                 if !shown {
                     continue;
                 }
@@ -1298,6 +1355,7 @@ fn read_table(db: &Db, row: SchemaRow, tags: &[String], budget: &mut Budget) -> 
         row_count,
         deleted,
         flags: flags.list,
+        files,
     };
     (table, flags.truncated)
 }
@@ -1306,8 +1364,8 @@ pub fn read(data: &[u8]) -> Option<Database> {
     read_for_tags(data, &[])
 }
 
-/// [`read`], for a caller that has said which flag tags it is looking for.
-pub fn read_for_tags(data: &[u8], tags: &[String]) -> Option<Database> {
+/// The page layout and text encoding a database's header gives.
+fn open(data: &[u8]) -> Option<Db<'_>> {
     if !data.starts_with(HEADER) || data.len() < 100 {
         return None;
     }
@@ -1324,6 +1382,43 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Option<Database> {
     // the usable content and a cell never runs into them.
     let reserved = *data.get(20)? as usize;
     let usable = page_size.saturating_sub(reserved);
+    let encoding = match be_u32(data, 56)? {
+        2 => Encoding::Utf16Le,
+        3 => Encoding::Utf16Be,
+        _ => Encoding::Utf8,
+    };
+
+    Some(Db {
+        data,
+        page_size,
+        usable,
+        encoding,
+    })
+}
+
+/// One value of the live cell at `cell` on `page`, up to `limit` bytes: a blob [`read`]
+/// listed in a table's `files`, whose cell shows only its start. Empty when it is not a blob.
+pub fn blob(data: &[u8], page: u32, cell: usize, column: usize, limit: usize) -> Vec<u8> {
+    let Some(db) = open(data) else {
+        return Vec::new();
+    };
+    let Some((_, payload, _)) = page_bytes(data, page, db.page_size)
+        .and_then(|bytes| db.record(bytes, cell, &mut Budget::new()))
+    else {
+        return Vec::new();
+    };
+    match values_of(&payload).nth(column) {
+        Some((serial, value)) if serial >= 12 && serial % 2 == 0 => {
+            value[..value.len().min(limit)].to_vec()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// [`read`], for a caller that has said which flag tags it is looking for.
+pub fn read_for_tags(data: &[u8], tags: &[String]) -> Option<Database> {
+    let db = open(data)?;
+    let page_size = db.page_size;
 
     let page_count = be_u32(data, 28)
         .map(|n| n as usize)
@@ -1334,18 +1429,6 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Option<Database> {
         })
         .unwrap_or(data.len() / page_size);
     let freelist_pages = be_u32(data, 36)? as usize;
-    let encoding = match be_u32(data, 56)? {
-        2 => Encoding::Utf16Le,
-        3 => Encoding::Utf16Be,
-        _ => Encoding::Utf8,
-    };
-
-    let db = Db {
-        data,
-        page_size,
-        usable,
-        encoding,
-    };
     let mut budget = Budget::new();
 
     let (schema, table_count) = read_schema(&db, &mut budget);
@@ -1362,9 +1445,9 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Option<Database> {
     Some(Database {
         page_size,
         page_count,
-        encoding: encoding.label(),
+        encoding: db.encoding.label(),
         freelist_pages,
-        tables, table_count, flags_truncated, }) }
+        tables, table_count, flags_truncated, files_capped: budget.files_capped, }) }
 
 pub fn json(data: &[u8]) -> String {
     json_for_tags(data, &[])
@@ -1390,6 +1473,8 @@ pub fn json_for_tags(data: &[u8], tags: &[String]) -> String {
     push_number(&mut out, "tableCount", db.table_count);
     out.push(',');
     push_bool(&mut out, "flagsTruncated", db.flags_truncated);
+    out.push(',');
+    push_bool(&mut out, "filesCapped", db.files_capped);
     out.push(',');
 
     push_string(&mut out, "tables");
@@ -1427,6 +1512,27 @@ pub fn json_for_tags(data: &[u8], tags: &[String]) -> String {
                 out.push(',');
             }
             push_string(&mut out, flag);
+        }
+        out.push_str("],");
+        push_string(&mut out, "files");
+        out.push_str(":[");
+        for (j, file) in table.files.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('{');
+            push_field(&mut out, "rowid", &file.rowid.to_string());
+            out.push(',');
+            push_number(&mut out, "column", file.column);
+            out.push(',');
+            push_field(&mut out, "format", file.format);
+            out.push(',');
+            push_number(&mut out, "size", file.size);
+            out.push(',');
+            push_number(&mut out, "page", file.page as usize);
+            out.push(',');
+            push_number(&mut out, "cell", file.cell);
+            out.push('}');
         }
         out.push(']');
         out.push('}');

@@ -441,9 +441,37 @@ function captureArguing(segments: number): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
-/** A database of one table whose only row runs on to an overflow page that is not there. */
-function databaseCutShort(): Uint8Array<ArrayBuffer> {
-	const size = 512;
+/** A capture of one TCP direction, these payloads its segments in turn, from `seq` onward. */
+function captureOf(...segments: [seq: number, payload: Uint8Array][]): Uint8Array<ArrayBuffer> {
+	const records = segments.map(([seq, payload]) => {
+		const ip = 40 + payload.length;
+		return concat(
+			littleEndian([4, 0], [4, 0], [4, 14 + ip], [4, 14 + ip]),
+			new Uint8Array(12),
+			Uint8Array.of(0x08, 0x00, 0x45, 0, ip >> 8, ip & 0xff, 0, 0, 0, 0, 64, 6, 0, 0),
+			Uint8Array.of(10, 0, 0, 1, 10, 0, 0, 2),
+			Uint8Array.of(
+				0x11,
+				0x5c,
+				0,
+				80,
+				seq >>> 24,
+				(seq >> 16) & 0xff,
+				(seq >> 8) & 0xff,
+				seq & 0xff
+			),
+			Uint8Array.of(0, 0, 0, 0, 0x50, 0x18, 0, 0, 0, 0, 0, 0),
+			payload
+		);
+	});
+	return concat(PCAP_HEADER, ...records);
+}
+
+const DB_PAGE = 512;
+
+/** A database of one table, t(a), whose only row is this cell, then these overflow pages. */
+function database(cell: Uint8Array, ...overflow: Uint8Array[]): Uint8Array<ArrayBuffer> {
+	const size = DB_PAGE;
 	const leaf = (head: number, cell: Uint8Array) => {
 		const page = new Uint8Array(size);
 		const at = size - cell.length;
@@ -459,15 +487,47 @@ function databaseCutShort(): Uint8Array<ArrayBuffer> {
 		Uint8Array.of(31, 1, 6, 23, 15, 15, 1, 47),
 		ascii('tablett\x02CREATE TABLE t(a)')
 	);
-	// A record of 1000 bytes, 39 of them here, and then no page for the rest to be on.
-	const row = concat(Uint8Array.of(0x87, 0x68, 1, 3, 0x8f, 0x57), new Uint8Array(40));
 
 	const first = leaf(100, schema);
 	first.set(ascii('SQLite format 3\0'));
 	first.set([size >> 8, size & 0xff, 1, 1, 0, 64, 32, 32], 16);
-	first.set([0, 0, 0, 2], 28);
+	first.set([0, 0, 0, 2 + overflow.length], 28);
 	first.set([0, 0, 0, 1], 56);
-	return concat(first, leaf(0, row));
+	return concat(first, leaf(0, cell), ...overflow);
+}
+
+/** A database of one table whose only row runs on to an overflow page that is not there. */
+function databaseCutShort(): Uint8Array<ArrayBuffer> {
+	// A record of 1000 bytes, 39 of them here, and then no page for the rest to be on.
+	return database(concat(Uint8Array.of(0x87, 0x68, 1, 3, 0x8f, 0x57), new Uint8Array(40)));
+}
+
+/** A database whose only row is a blob of more than a page, run on across overflow pages. */
+function databaseHolding(blob: Uint8Array): Uint8Array<ArrayBuffer> {
+	const varint = (value: number) =>
+		value < 128 ? Uint8Array.of(value) : Uint8Array.of(0x80 | (value >> 7), value & 0x7f);
+	const type = varint(blob.length * 2 + 12);
+	const payload = concat(Uint8Array.of(1 + type.length), type, blob);
+	// How SQLite splits a record on a 512-byte page: 39 bytes kept, or more when the rest
+	// then fills its overflow pages exactly.
+	const room = DB_PAGE - 4;
+	const fitted = 39 + ((payload.length - 39) % room);
+	const kept = fitted <= DB_PAGE - 35 ? fitted : 39;
+	const rest = payload.subarray(kept);
+	const pages: Uint8Array[] = [];
+	for (let at = 0; at < rest.length; at += room) {
+		const page = new Uint8Array(DB_PAGE);
+		new DataView(page.buffer).setUint32(0, at + room < rest.length ? 4 + pages.length : 0);
+		page.set(rest.subarray(at, at + room), 4);
+		pages.push(page);
+	}
+	const cell = concat(
+		varint(payload.length),
+		Uint8Array.of(1),
+		payload.subarray(0, kept),
+		Uint8Array.of(0, 0, 0, 3)
+	);
+	return database(cell, ...pages);
 }
 
 /** One run of bytes, over and over. */
@@ -1419,6 +1479,127 @@ describe('a file built to get in the way', () => {
 			expect(allFindings(stream ? [stream] : [])).toContain(hidden);
 			// Cut to the archive, nothing past its end is reported.
 			expect(stream?.damage).toBeUndefined();
+		});
+
+		/** Where an archive holding the flag was followed from, and what came of it there. */
+		function followedArchive(
+			nodes: NestedArtifact[] | undefined,
+			source: NestedArtifact['source']
+		) {
+			const node = nodes?.find((root) => root.source === source);
+			return {
+				node: { name: node?.name, format: node?.format, status: node?.status },
+				entries: node?.children.map((child) => child.name),
+				found: allFindings(node ? [node] : []).includes(hidden)
+			};
+		}
+
+		it('opens the ZIP a PDF stream inflates to', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			const response = await analyse(
+				pdfFile(pdfStream(1, '/FlateDecode', await deflated(archive)))
+			);
+
+			expect(response.pdf?.objects[0].stream?.file).toBe('ZIP archive');
+			expect(followedArchive(response.nested?.roots, 'pdf')).toEqual({
+				node: { name: 'PDF object 1', format: 'ZIP', status: 'analysed' },
+				entries: ['flag.txt'],
+				found: true
+			});
+		});
+
+		it('says on the file a PDF stream held what went wrong undoing the stream', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			const stream = await deflated(archive);
+			const response = await analyse(
+				pdfFile(pdfStream(1, '/FlateDecode', stream.subarray(0, stream.length - 30)))
+			);
+
+			const said = response.pdf?.objects[0].stream?.error;
+			expect(said).toBeTruthy();
+			const node = response.nested?.roots.find((root) => root.source === 'pdf');
+			expect(node?.damage).toContain(said);
+		});
+
+		it('opens the ZIP a TCP connection carried, its segments out of order', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			// Inside the entry's data, so the capture as it sits holds no entry whole.
+			const split = 45;
+			const response = await analyse(
+				captureOf([1 + split, archive.subarray(split)], [1, archive.subarray(0, split)])
+			);
+
+			expect(followedArchive(response.nested?.roots, 'tcp')).toEqual({
+				node: { name: 'TCP 10.0.0.1:4444 to 10.0.0.2:80', format: 'ZIP', status: 'analysed' },
+				entries: ['flag.txt'],
+				found: true
+			});
+		});
+
+		it('opens the ZIP a TCP connection carried in a capture inside an archive', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			const split = 45;
+			const capture = captureOf(
+				[1 + split, archive.subarray(split)],
+				[1, archive.subarray(0, split)]
+			);
+			const response = await analyse(zipFile([await packed('capture.pcap', capture)]));
+
+			const held = response.nested?.roots.find((root) => root.name === 'capture.pcap');
+			expect(followedArchive(held?.children, 'tcp')).toEqual({
+				node: { name: 'TCP 10.0.0.1:4444 to 10.0.0.2:80', format: 'ZIP', status: 'analysed' },
+				entries: ['flag.txt'],
+				found: true
+			});
+		});
+
+		it('opens a ZIP of more than a megabyte a TCP connection carried, to its end', async () => {
+			// The flag's entry sits past the first megabyte, where a sweep's stream would stop.
+			const archive = zipFile([
+				{ name: 'pad', data: new Uint8Array(1_200_000) },
+				await packed('flag.txt', ascii(hidden))
+			]);
+			// Past pad's header, name and data and flag.txt's header and name: a cut inside the
+			// flag's entry, so the capture as it sits holds it in pieces.
+			const inFlag = 30 + 3 + 1_200_000 + 30 + 8 + 4;
+			const segments: [number, Uint8Array][] = [];
+			for (let at = 0; at < archive.length;) {
+				const next = at < inFlag ? Math.min(at + 60_000, inFlag) : archive.length;
+				segments.push([1 + at, archive.subarray(at, next)]);
+				at = next;
+			}
+			const response = await analyse(captureOf(...segments));
+
+			expect(followedArchive(response.nested?.roots, 'tcp')).toEqual({
+				node: { name: 'TCP 10.0.0.1:4444 to 10.0.0.2:80', format: 'ZIP', status: 'analysed' },
+				entries: ['pad', 'flag.txt'],
+				found: true
+			});
+			const node = response.nested?.roots.find((root) => root.source === 'tcp');
+			expect([node?.size, node?.damage]).toEqual([archive.length, undefined]);
+		});
+
+		it('opens the ZIP a database row holds across its overflow pages', async () => {
+			// Padded to keep 39 bytes in the cell, so overflow pointers split the entry with the flag.
+			const archive = zipFile([
+				await packed('flag.txt', ascii(hidden)),
+				{ name: 'pad', data: new Uint8Array(300) }
+			]);
+			const response = await analyse(databaseHolding(archive));
+
+			expect(response.sqlite?.tables[0].files).toEqual([
+				expect.objectContaining({
+					rowid: '1',
+					column: 0,
+					format: 'ZIP archive',
+					size: archive.length
+				})
+			]);
+			expect(followedArchive(response.nested?.roots, 'sqlite')).toEqual({
+				node: { name: 'SQLite blob in t, row 1, column a', format: 'ZIP', status: 'analysed' },
+				entries: ['flag.txt', 'pad'],
+				found: true
+			});
 		});
 
 		it('peels the base64 a PNG hides in the low bits of its pixels', async () => {

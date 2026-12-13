@@ -249,6 +249,8 @@ export type PdfStream = {
 	/** What went wrong undoing the chain, or why the stream was not opened. `text` holds
 	 *  whatever came out before it did. */
 	error?: string;
+	/** The format the undone bytes open with, when they are a file of their own. */
+	file?: string;
 };
 
 /** One `N G obj ... endobj` block. */
@@ -367,6 +369,19 @@ export type SqliteTable = {
 	deleted: SqliteValue[][];
 	/** Flags in the live rows, every value searched whole however little of it is shown. */
 	flags?: string[];
+	/** Blobs in live rows that open as a file, which a cell shows only the start of. */
+	files?: SqliteBlob[];
+};
+
+/** Where a blob sits, for `sqlite_blob` to read it whole. */
+export type SqliteBlob = {
+	/** A string, since a rowid can pass what a number holds exactly. */
+	rowid: string;
+	column: number;
+	format: string;
+	size: number;
+	page: number;
+	cell: number;
 };
 
 /** What a SQLite database holds, read from the file rather than queried: its
@@ -378,6 +393,8 @@ export type SqliteDatabase = {
 	flags?: { text: string; table: string; deleted: boolean }[];
 	/** True when a live cell could not be searched to its end. */
 	flagsTruncated?: boolean;
+	/** True when blobs that open as a file were left out of every table's `files`. */
+	filesCapped?: boolean;
 	pageSize: number;
 	pageCount: number;
 	encoding: string;
@@ -934,8 +951,10 @@ export type NestedArtifact = {
 	id: string;
 	name: string;
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
-	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found. */
-	source: 'zip' | 'carved' | 'mantis' | 'lsb' | 'jpeg' | 'palette' | 'audio';
+	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
+	 *  `pdf`, `tcp` and `sqlite` are a PDF stream, a TCP direction and a blob a reader held. */
+	source:
+		'zip' | 'carved' | 'mantis' | 'lsb' | 'jpeg' | 'palette' | 'audio' | 'pdf' | 'tcp' | 'sqlite';
 	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file, 0
 	 *  where it has no one place in the parent. */
 	offset: number;
