@@ -28,8 +28,8 @@ or on your own machine for Remora's scanner.
       in a file inside the zip, including one appended to a PNG, shows in place
       without saving it out and unzipping it first
 - [x] Recursive embedded-file analysis: ZIP entries and carved files go through
-      the same pipelines automatically. A shared budget limits depth (3), total
-      children (32), per-child bytes (1 MiB), and aggregate bytes (8 MiB).
+      the same pipelines automatically. A shared budget limits depth (8), total
+      children (256), aggregate bytes (64 MiB), and time (30 seconds).
       Skipped and errored children are reported in place.
 - [x] PDF documents, walked the way a ZIP is: every object found independent of
       the cross-reference table, then the table read separately and compared.

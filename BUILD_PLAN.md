@@ -308,7 +308,7 @@ is done and what remains.
 - [x] ZIP local-header and central-directory comparison, including hidden entries, mismatches,
       comments, recursive scanning, and inflate
 - [x] Recursive embedded-file analysis: ZIP entries and carved files scanned with the same checks,
-      budgeted to depth 3, 32 children, 1 MiB per child, and 8 MiB expanded in total
+      budgeted to depth 8, 256 children, 64 MiB in total, and a 30 second clock
 - [x] PDF object and stream walker
 - [x] Windows registry hive parser aimed at USB artifacts: `USBSTOR`, mounted device GUIDs, timestamps
 
@@ -336,9 +336,8 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    inflated streams, metadata and text-chunk strings, reassembled TCP streams, SQLite cells, and
    what Mantis decodes. A file goes to the file pipeline and text goes to Mantis, all under the
    existing shared budget and clock. The solve path shows every step of the chain. The recursion
-   budget in `ROADMAP.md`'s done list and in v3 above is stale (the code has depth 8, 256
-   children, 64 MiB and a 30 second clock); rewrite both lines to the values the code has when
-   this slice lands.
+   budget lines in `ROADMAP.md`'s done list and in v3 above now give the values the code has:
+   depth 8, 256 children, 64 MiB and a 30 second clock.
 
    **Design** (2026-12-02, before code; Codex attacks it before the build starts).
 
@@ -554,6 +553,11 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      same bound as `record_flags`); and grouping `pcap_stream` calls, which re-parse the capture per
      lead (16 at most, each the linear parse the reader already did once). Measure `stream` on 500K
      frames in release first, and group only if it is slow.
+   - **Decided while building step 4** (2026-12-20, after a Sonnet review). What the walk followed
+     from the file is listed at the end of the flag scan pane, as "Followed from this file": every
+     root node except ZIP entries and carved files, which the archive and signature tools already
+     list, each with its status and how many findings sit beneath it. Past 20 rows, the ones with
+     findings go first and the rest are counted; the writeup lists every node.
 
 3. **The key pool.** Collect candidate keys from everything Trawl reads: metadata, comments, lines
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
