@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { MagicHit, NestedArtifact, NestedAnalysis } from '$lib/worker/protocol';
+	import { findingsCount, statusChip } from './nested';
+	import type { MagicHit, NestedAnalysis } from '$lib/worker/protocol';
 	import { tally } from './tally';
 
 	let {
@@ -40,23 +41,6 @@
 				.map((child) => [child.offset, child])
 		)
 	);
-
-	function statusChip(status: 'analysed' | 'skipped' | 'error', reason?: string): string {
-		switch (status) {
-			case 'analysed':
-				return 'analysed';
-			case 'skipped':
-				return reason ? `skipped: ${reason}` : 'skipped';
-			case 'error':
-				return reason ? `error: ${reason}` : 'error';
-		}
-	}
-
-	function findingsCount(artifact: NestedArtifact): number {
-		let count = artifact.findings.length;
-		for (const child of artifact.children) count += findingsCount(child);
-		return count;
-	}
 
 	const EXTENSIONS: Record<string, string> = {
 		'PNG image': 'png',

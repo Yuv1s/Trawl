@@ -38,6 +38,7 @@
 	import RsView from '$lib/components/RsView.svelte';
 	import EntropyTrace from '$lib/components/EntropyTrace.svelte';
 	import MagicList from '$lib/components/MagicList.svelte';
+	import FollowedList from '$lib/components/FollowedList.svelte';
 	import ExifView from '$lib/components/ExifView.svelte';
 	import PaletteView from '$lib/components/PaletteView.svelte';
 	import JpegView from '$lib/components/JpegView.svelte';
@@ -1293,6 +1294,8 @@
 								</ul>
 							</details>
 						{/if}
+
+						<FollowedList roots={nested?.roots ?? []} />
 					{:else if activeTool === 'trailing' && structure}
 						{#if structure.trailing}
 							<p class="lead">

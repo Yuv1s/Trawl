@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { NestedAnalysis, NestedArtifact, ZipArchive, ZipEntry } from '$lib/worker/protocol';
+	import { findingsCount, statusChip } from './nested';
+	import type { NestedAnalysis, ZipArchive, ZipEntry } from '$lib/worker/protocol';
 	import { firstOfEach, tally } from './tally';
 
 	let {
@@ -59,12 +60,6 @@
 		)
 	);
 
-	function findingsCount(artifact: NestedArtifact): number {
-		let count = artifact.findings.length;
-		for (const child of artifact.children) count += findingsCount(child);
-		return count;
-	}
-
 	/** Found once per child, rather than walking its whole tree again for every row. */
 	const findingsOf = $derived(
 		new Map([...children].map(([offset, child]) => [offset, findingsCount(child)]))
@@ -85,17 +80,6 @@
 					...archive.entries.filter((entry) => !worthAlook(entry))
 				].slice(0, ROWS_SHOWN)
 	);
-
-	function statusChip(status: 'analysed' | 'skipped' | 'error', reason?: string): string {
-		switch (status) {
-			case 'analysed':
-				return 'analysed';
-			case 'skipped':
-				return reason ? `skipped: ${reason}` : 'skipped';
-			case 'error':
-				return reason ? `error: ${reason}` : 'error';
-		}
-	}
 </script>
 
 <div class="zip">
