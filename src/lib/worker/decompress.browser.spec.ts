@@ -156,6 +156,23 @@ describe('files already seen', () => {
 			expect(await seen.find(differsInTheMiddle(1))).toBe('first');
 			expect(await seen.find(differsInTheMiddle(2))).toBeUndefined();
 		});
+
+		it.each([
+			['the first could not be hashed and the second could', [false, true]],
+			['the first was hashed and the second could not be', [true, false]]
+		])('finds a copy when %s', async (_, hashed) => {
+			const digest = crypto.subtle.digest.bind(crypto.subtle);
+			const outcomes = [...hashed];
+			vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) =>
+				outcomes.shift() ? digest(algorithm, data) : Promise.reject(new RangeError('no memory'))
+			);
+			const seen = new SeenBytes<string>();
+
+			await seen.add(differsInTheMiddle(1), 'first');
+
+			expect(await seen.find(differsInTheMiddle(1))).toBe('first');
+			expect(await seen.find(differsInTheMiddle(2))).toBeUndefined();
+		});
 	});
 
 	it('keeps 300 streams of one length, head and tail apart, without comparing each to the rest', async () => {

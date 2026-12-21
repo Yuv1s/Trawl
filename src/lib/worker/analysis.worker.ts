@@ -1029,9 +1029,10 @@ class Walk {
 	/**
 	 * The streams a file at `depth` leads to, extracted now, since what they come from is let go
 	 * before their turn. Signatures first, then the longest readable runs; past 16, listed only.
-	 * Each is charged as it is extracted, and cut to the file its signature bounds.
+	 * Each is charged as it is extracted, and cut to the file its signature bounds. One read
+	 * already, here or anywhere in the walk, is let go at once, so copies hold no room.
 	 */
-	streams(depth: number, leads: Lead[]): Stream[] {
+	async streams(depth: number, origin: string, leads: Lead[]): Promise<Stream[]> {
 		if (leads.length === 0) return [];
 		if (depth >= RECURSION_MAX_DEPTH) {
 			this.capped = true;
@@ -1041,12 +1042,15 @@ class Walk {
 		const ranked = [...leads].sort(
 			(a, b) => Number(b.signature) - Number(a.signature) || b.readable - a.readable
 		);
-		return (this.loose = ranked.map((lead, rank): Stream => {
+		const siblings = new SeenBytes<string>();
+		const kept: Stream[] = (this.loose = []);
+		for (const [rank, lead] of ranked.entries()) {
 			const { source } = lead;
 			const name = cut(lead.name, NAME_LENGTH);
 			if (rank >= STREAMS_FOLLOWED) {
 				const refused = `past the ${STREAMS_FOLLOWED} streams followed from one file`;
-				return { name, source, size: 0, refused, open: () => null };
+				kept.push({ name, source, size: 0, refused, open: () => null });
+				continue;
 			}
 			let opening: Opening;
 			try {
@@ -1054,9 +1058,21 @@ class Walk {
 			} catch (error: unknown) {
 				opening = { status: 'error', reason: messageOf(error) };
 			}
+			if (opening && 'bytes' in opening) {
+				const { bytes } = opening;
+				const earlier = (await this.seen.find(bytes)) ?? (await siblings.find(bytes));
+				if (earlier !== undefined) {
+					this.expandedBytes -= bytes.length;
+					const refused = `duplicate of ${earlier}`;
+					kept.push({ name, source, size: bytes.length, refused, open: () => null });
+					continue;
+				}
+				await siblings.add(bytes, origin ? `${origin} / ${name}` : name);
+			}
 			const held = opening && 'bytes' in opening ? opening.bytes.length : 0;
-			return { name, source, size: held, held, open: () => opening };
-		}));
+			kept.push({ name, source, size: held, held, open: () => opening });
+		}
+		return kept;
 	}
 
 	private extract(lead: Lead): Opening {
@@ -1075,21 +1091,21 @@ class Walk {
 		);
 		if (bytes.length === 0) return null;
 		const { size } = lead;
-		let damage =
-			lead.damage ??
-			(size !== undefined && size > bytes.length
+		let short =
+			size !== undefined && size > bytes.length
 				? `only ${bytes.length.toLocaleString()} of ${size.toLocaleString()} bytes were read`
-				: null);
+				: null;
 		if (lead.signature) {
 			const { magic } = JSON.parse(file_survey(bytes, this.flagTags)) as Survey;
 			const whole = magic.find((hit) => hit.offset === 0 && hit.bounded);
 			// The file ended inside what was read, so whatever was left unread came after it.
-			if (whole) damage = null;
+			if (whole) short = null;
 			// A copy, so the tail past the file is let go.
 			if (whole && whole.length < bytes.length) bytes = bytes.slice(0, whole.length);
 		}
 		this.expandedBytes += bytes.length;
-		return { bytes, damage };
+		// What its reader said went wrong stands, whole file or not.
+		return { bytes, damage: lead.damage ?? short };
 	}
 
 	/**
@@ -1555,7 +1571,7 @@ async function readNode(
 	let streams: Stream[];
 	try {
 		const swept = { sweep, jpeg, paletteStego, audio };
-		streams = walk.streams(depth, [
+		streams = await walk.streams(depth, origin, [
 			...leadsOf(bytes, pixels.inflated, image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap)
 		]);
@@ -2063,7 +2079,7 @@ async function analyseRoot(
 	try {
 		// The root's image stays held for the page, so its streams can come out here.
 		const swept = { sweep, jpeg, paletteStego, audio };
-		const streams = walk.streams(0, [
+		const streams = await walk.streams(0, '', [
 			...leadsOf(bytes, pixels.inflated, held.image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap)
 		]);

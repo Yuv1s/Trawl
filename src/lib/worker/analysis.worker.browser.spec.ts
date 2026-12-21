@@ -1521,6 +1521,45 @@ describe('a file built to get in the way', () => {
 			expect(node?.damage).toContain(said);
 		});
 
+		it('keeps what went wrong undoing a stream on the whole file it held', async () => {
+			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+			const stream = await deflated(concat(archive, noise(4096)));
+			const response = await analyse(
+				pdfFile(pdfStream(1, '/FlateDecode', stream.subarray(0, stream.length - 30)))
+			);
+
+			const said = response.pdf?.objects[0].stream?.error;
+			expect(said).toBeTruthy();
+			const node = response.nested?.roots.find((root) => root.source === 'pdf');
+			expect(node).toMatchObject({ format: 'ZIP', size: archive.length });
+			expect(node?.damage).toContain(said);
+		});
+
+		it(
+			'lets copies of a stream go before a different one asks for room',
+			{ timeout: 120_000 },
+			async () => {
+				// Each copy fills a stream's whole room, so four would take the whole budget.
+				const empty = zipFile([{ name: 'big', data: new Uint8Array(0) }]).length;
+				const copy = await deflated(
+					zipFile([{ name: 'big', data: new Uint8Array((16 << 20) - empty) }])
+				);
+				const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
+				const response = await analyse(
+					pdfFile(
+						...[1, 2, 3, 4].map((number) => pdfStream(number, '/FlateDecode', copy)),
+						pdfStream(5, '/FlateDecode', await deflated(archive))
+					)
+				);
+
+				const roots = response.nested?.roots ?? [];
+				expect(roots.filter((root) => root.reason === 'duplicate of PDF object 1')).toHaveLength(3);
+				const last = roots.find((root) => root.name === 'PDF object 5');
+				expect(last?.status).toBe('analysed');
+				expect(allFindings(last ? [last] : [])).toContain(hidden);
+			}
+		);
+
 		it('opens the ZIP a TCP connection carried, its segments out of order', async () => {
 			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
 			// Inside the entry's data, so the capture as it sits holds no entry whole.

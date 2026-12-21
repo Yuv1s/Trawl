@@ -99,6 +99,25 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	return true;
 }
 
+type Seen<T> = { bytes: Uint8Array; label: T; hashed: boolean };
+
+/** Digests by buffer, shared, so a buffer checked in two sets is hashed once. */
+const digests = new WeakMap<Uint8Array, Promise<string | null>>();
+
+function digestOf(bytes: Uint8Array): Promise<string | null> {
+	let digest = digests.get(bytes);
+	if (!digest) {
+		digest = Promise.resolve()
+			.then(() => crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
+			.then(
+				(hash) => String.fromCharCode(...new Uint8Array(hash)),
+				() => null
+			);
+		digests.set(bytes, digest);
+	}
+	return digest;
+}
+
 /**
  * Files already seen, each with a label to report it by.
  *
@@ -106,37 +125,33 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * full on a matching digest. A key built from the length, head and tail let a file pack
  * hundreds of streams into one bucket and force a full compare of each against the rest.
  * `crypto.subtle.digest` copies what it hashes, so a caller keeps big buffers out. Where it is
- * missing (a page served over plain http) or fails, the key falls back to the length alone:
- * every match is still compared in full, so the answer stays right and only gets slower.
+ * missing (a page served over plain http) or fails, a buffer is compared in full with every one
+ * of its length, and one that could not be hashed is compared with every one of its length that
+ * could: the answer stays right whichever way the hashing went, and only gets slower.
  */
 export class SeenBytes<T> {
-	private readonly byDigest = new Map<string, { bytes: Uint8Array; label: T }[]>();
-	private readonly digests = new WeakMap<Uint8Array, Promise<string>>();
-
-	private digest(bytes: Uint8Array): Promise<string> {
-		let digest = this.digests.get(bytes);
-		if (!digest) {
-			digest = Promise.resolve()
-				.then(() => crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
-				.then(
-					// 32 characters, so never equal to a length written out in digits.
-					(hash) => String.fromCharCode(...new Uint8Array(hash)),
-					() => String(bytes.length)
-				);
-			this.digests.set(bytes, digest);
-		}
-		return digest;
-	}
+	private readonly byDigest = new Map<string, Seen<T>[]>();
+	private readonly byLength = new Map<number, Seen<T>[]>();
 
 	async find(bytes: Uint8Array): Promise<T | undefined> {
-		return this.byDigest.get(await this.digest(bytes))?.find((seen) => sameBytes(seen.bytes, bytes))
-			?.label;
+		const key = await digestOf(bytes);
+		const same = (seen: Seen<T>) => sameBytes(seen.bytes, bytes);
+		const ofLength = this.byLength.get(bytes.length);
+		if (key === null) return ofLength?.find(same)?.label;
+		return (
+			this.byDigest.get(key)?.find(same) ?? ofLength?.find((seen) => !seen.hashed && same(seen))
+		)?.label;
 	}
 
 	async add(bytes: Uint8Array, label: T): Promise<void> {
-		const key = await this.digest(bytes);
-		const bucket = this.byDigest.get(key);
-		if (bucket) bucket.push({ bytes, label });
-		else this.byDigest.set(key, [{ bytes, label }]);
+		const key = await digestOf(bytes);
+		const seen = { bytes, label, hashed: key !== null };
+		const push = <K>(map: Map<K, Seen<T>[]>, at: K) => {
+			const bucket = map.get(at);
+			if (bucket) bucket.push(seen);
+			else map.set(at, [seen]);
+		};
+		push(this.byLength, bytes.length);
+		if (key !== null) push(this.byDigest, key);
 	}
 }
