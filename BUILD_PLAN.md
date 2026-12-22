@@ -656,6 +656,8 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    - The 300-entry test means no hang and an honest reason. AES costs about 1,024 key derivations an
      entry at most, so on a slower PC the later entries say time ran out and after how many.
    - Messages are looked for in up to 1 MiB of unrecognised bytes. Longer ones are only tried as files.
+     A message sees the whole pool in one call, which can run past the 30 seconds by itself: about 3
+     seconds in the browser at worst, for 1 MiB under 1,024 keys.
    - Reviewed by two subagents on different models: Codex Astra declined the topic.
    - Added to "Done when": a locked entry listed before 250 ordinary ones still opens; a forged size
      on a deflate bomb stops at the limit; the 300-entry test runs on AES-256; 300 locks show the cap.

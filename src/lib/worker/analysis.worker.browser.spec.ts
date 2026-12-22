@@ -2141,6 +2141,16 @@ describe('a file built to get in the way', () => {
 			expect(new Set(flags)).toEqual(new Set([REAL]));
 		});
 
+		it('refuses a locked entry whose real length is past the limit', async () => {
+			const entry = await locked('big.bin', ascii(REAL), 'hunter2');
+			const data = new Uint8Array(65 * MEBIBYTE);
+			data.set(entry.data);
+			const lying: Put = { ...entry, data, stored: 0, local: [data.length, REAL.length] };
+			const response = await analyse(zipFile([lying, text('readme.txt', 'password: hunter2')]));
+
+			expect(response.zip!.entries[0].notOpened).toBe('encrypted, and larger than Trawl opens');
+		});
+
 		it('spends nothing on runs in a text that decode to noise', async () => {
 			const runs = Array.from({ length: 2000 }, (_, i) => base64(noise(96, i + 1)));
 			const started = performance.now();

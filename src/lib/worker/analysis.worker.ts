@@ -454,6 +454,15 @@ function withInflatedText(bytes: Uint8Array, structure: Structure | null): Uint8
 /** Refused as it stands, though a password from the file may still open it. */
 const ENCRYPTED = 'encrypted';
 
+/** How much data a locked entry may have: what the directory says, and the longest either
+ *  description makes possible. Any past the limit is left out. */
+function lockLengths(entry: ZipEntry, fileLength: number): number[] {
+	const fits = entry.compressed > 0 && entry.dataOffset! + entry.compressed <= fileLength;
+	const longest = entry.readLength ?? entry.compressed;
+	const lengths = new Set(fits ? [entry.compressed, longest] : [longest]);
+	return [...lengths].filter((length) => length <= RECURSION_AGGREGATE_LIMIT);
+}
+
 /** Why an entry cannot be opened whatever the budgets say, if it cannot. */
 function whyNotOpened(entry: ZipEntry, fileLength: number): string | null {
 	if (entry.dataOffset === null) return 'the directory points here, but there is no header';
@@ -462,7 +471,7 @@ function whyNotOpened(entry: ZipEntry, fileLength: number): string | null {
 		if (!readableMethod(entry.lock.method)) {
 			return `encrypted, over ${entry.lock.method} compression, which Trawl does not read`;
 		}
-		if (entry.compressed > RECURSION_AGGREGATE_LIMIT) {
+		if (lockLengths(entry, fileLength).length === 0) {
 			return 'encrypted, and larger than Trawl opens';
 		}
 		return entry.dataOffset < fileLength ? ENCRYPTED : 'encrypted, with its data cut off';
@@ -928,9 +937,7 @@ class Walk {
 	private entryLock(bytes: Uint8Array, entry: ZipEntry, item: NodeItem): Lock {
 		const { strength, check, method } = entry.lock!;
 		const start = entry.dataOffset!;
-		const fits = entry.compressed > 0 && start + entry.compressed <= bytes.length;
-		const longest = entry.readLength ?? entry.compressed;
-		const lengths = [...new Set(fits ? [entry.compressed, longest] : [longest])];
+		const lengths = lockLengths(entry, bytes.length);
 		const head = bytes.subarray(start, start + Math.max(...lengths)).subarray(0, 18);
 		return {
 			item,
