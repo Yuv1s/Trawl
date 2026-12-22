@@ -567,7 +567,9 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    a key: the ZIP's CRC or AES verifier, steghide's checksum, or a flag coming out. Readable
    output from a wrong key proves nothing. This widens what the AES probe already does with a key
    it finds in the file. The pool belongs to the whole drop, not to one file, so slice 4 extends it
-   without a rebuild. Built 2026-12-22, not yet measured on the benchmark corpus.
+   without a rebuild. Built 2026-12-22. Benchmark after
+   slices 2 and 3 on that day: 3 of 37 self-contained challenges found, up from 2, 0 of 6 others,
+   32 of 32 samples, none failed.
 
    **Design** (2026-12-22, before code).
 
@@ -678,10 +680,76 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    Draw a link between two files only when one of these checks produced something, never from
    file names alone.
 
-   **Open, for Yuvi before this slice:** is a batch one challenge's handout, or a whole
-   competition's downloads folder? The plan builds the single challenge first. Folders as
-   challenges, with each subfolder its own set and a first screen that says which ones hold a
-   flag, would be a layer on top.
+   **Decided** (Yuvi, 2026-12-22): a batch is one challenge's handout. Folders as challenges, each
+   subfolder its own set, stays out.
+
+   **Design** (2026-12-22, before code). Four steps, each committed on its own.
+
+   - **Step 1, the set.** Rewritten after the design review (Codex Sol, high, 2026-12-22): the first
+     draft read the whole set in one worker request on one walk, so one hostile file could hang,
+     starve or outspend the rest.
+     - **One job a file.** The page runs the set, one file at a time, each an ordinary `analyse`
+       request with its own walk, budgets and watchdog. Each result is kept as it arrives, so a
+       file that crashes or hangs costs only itself. A single file takes today's path, and its
+       result doesn't change.
+     - **Keys go round.** An answer also carries the keys its file gave up, and whether it still
+       wants some: an entry stayed shut, or it held something that may be enciphered. Once every
+       file is read, each file that wants keys runs again from the start with the other files'
+       keys, and again when a later round finds more. It stops when nothing new
+       turns up, or 5 minutes after the first read of every file ended, and says so if keys were left
+       untried. Every file gets that first read, however long the others took. A cipher solved with a
+       near-miss key in round one is judged again in round two against every key.
+     - **Fair and in order.** Files run in order of path, then size, then date, so drop order can't matter. Other files' keys
+       get 512 places beside a file's own 1,024, half of them for labelled keys, taken in turn
+       from each file so none crowds out the rest. At most 32 of the 64 keys sure enough to
+       prove a letter cipher on the tag alone come from other files. The file's own keys go first.
+     - **Origins.** A key from another file says so: `"hunter2" from line in notes.txt`.
+     - **Limits.** 64 files a set, and 256 MiB for each. There is no limit on the total, which would let one
+       large file shut out the rest. Any past a limit, any empty one and any the browser can't read are
+       listed with the reason. The page keeps `File` handles, not bytes, and reads one
+       file at a time.
+     - **Identity.** Each run has its own request id, and the worker's cache and every answer already
+       carry it. An answer goes to the file its id belongs to, or nowhere. The plane and extract
+       buttons need the file's pixels, so choosing another file and pressing one first sends that
+       file's bytes in a `hold` request, which decodes them under that file's id. It queues behind the
+       job running and never ends it. The watchdog times it like any other request.
+     - **Getting files in.** Drop, paste and the picker take every file. A dropped folder is read
+       through `webkitGetAsEntry`, with paths kept in the names, at most 1,000 entries and 8 levels,
+       and a line says when it stopped short. A browser without it says folders can't be read.
+       `.DS_Store`, `Thumbs.db`, `desktop.ini` and `__MACOSX` are left out.
+     - **The page.** A list of the files above the rack, each with its state, its format and what was
+       found, filling in as they finish. It opens on the first file with a find, and leaves a
+       person's own choice alone after that. Flags from every file show together at the top, each
+       naming its file. The writeup covers the set. The tool rack stays per file.
+     - **IHDR repair** opens the repaired image as a file of its own and keeps the list. It doesn't
+       replace the original or join the keys.
+   - **Steps 2 to 4** each get their own design and limits here before code, held to these:
+     - **Step 2, checks between files,** also run over the entries of one archive, so a handout ZIP
+       gets the same. Two images of one size: their XOR and difference go to the sweeps. Two other
+       files of one length: their XOR, kept only when it is a known file, readable text or a flag.
+       Pairs are taken by same format, then size, then name, 64 at most, and the rest are counted.
+       No source over 32 MiB, one derived buffer at a time, 128 MiB derived in all, 30 seconds.
+       Numbered pieces: names that differ only in a number, running from 0 or 1 with no gap, joined
+       in number order, 256 MiB at most, and kept only when the join is a file no single piece is.
+     - **Step 3, RSA across files.** PEM and DER keys and certificates, with lengths, algorithm and key
+       size checked before use. Moduli are checked for a shared factor, and three ciphertexts under
+       e = 3 get Hastad's attack. A result counts only when the root is exact and encrypts back.
+       Keys over 64 KiB and numbers over 8,192 bits are refused before they are parsed as integers.
+       At most 64 moduli, 16 ciphertexts to an exponent, 512 combinations and 10 seconds.
+     - **Step 4, hives together.** SYSTEM, SOFTWARE and NTUSER in one set make one USB timeline. At
+       most 8 hives, each under its own reader's limits, 2,000 rows and 10 seconds.
+     - Whatever a limit leaves out is said on the page. Each has fixtures that work, that must not, that hit a limit, that arrive in another order
+       and that are malformed.
+   - **Links.** A link between two files is shown only where a key, a check or a join used both.
+   - **Done when, for step 1.** Generated fixtures: a locked ZIP and a text holding its password
+     open in either drop order; one password opens two ZIPs; a password inside the first ZIP opens the
+     second; a Vigenere text whose own file holds a near miss and whose neighbour holds the key reads
+     right; a file with 5,000 lines can't keep another file's password out; a set nobody can open
+     ends; a hang in the first file still leaves every other file read. Every repo sample gives the same single-file result as before, field for field. A file
+     that crashes, hangs, is empty or can't be read leaves the others whole; 65 files list the last
+     with its reason. Planes and extracts read the file chosen, during a run and after a restart, and
+     a late answer never lands on another file. Keyboard use of the list; 375, 768 and 1440 px. The
+     benchmark runs each challenge's files as one set and loses no row.
 
 5. **Formats and techniques still missing**, in rough order of how often beginner and
    intermediate CTFs use them. Each item is a slice of its own, and the benchmark's misses may
