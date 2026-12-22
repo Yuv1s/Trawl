@@ -7,8 +7,7 @@
 //! This does that for them.
 //!
 //! The cipher is written out rather than pulled in, the same as every other
-//! codec here. Only decryption: a tool that reads a file has ciphertext and
-//! wants plaintext, never the other way round.
+//! codec here. Encryption is only here because counter mode decrypts with it.
 //!
 //! The search is what keeps it honest. Wrong keys are the overwhelming majority
 //! of what gets tried, and a wrong key turns AES into a random byte generator,
@@ -170,23 +169,90 @@ fn decrypt_block(block: &[u8; 16], words: &[[u8; 4]], nr: usize) -> [u8; 16] {
     state
 }
 
+/// One key, expanded once for however many IVs it is tried under. A part block at the
+/// end is dropped.
+pub struct Decryptor {
+    words: Vec<[u8; 4]>,
+    nr: usize,
+}
+
+impl Decryptor {
+    pub fn new(key: &[u8]) -> Option<Self> {
+        let (words, nr) = key_schedule(key)?;
+        Some(Self { words, nr })
+    }
+
+    pub fn ecb(&self, ciphertext: &[u8]) -> Vec<u8> {
+        let (blocks, _) = ciphertext.as_chunks::<16>();
+        blocks
+            .iter()
+            .flat_map(|block| decrypt_block(block, &self.words, self.nr))
+            .collect()
+    }
+
+    pub fn cbc(&self, iv: &[u8; 16], ciphertext: &[u8]) -> Vec<u8> {
+        let mut out = self.ecb(ciphertext);
+        for (byte, before) in out.iter_mut().zip(iv.iter().chain(ciphertext)) {
+            *byte ^= before;
+        }
+        out
+    }
+}
+
 /// AES-CBC decryption. The padding is left on; the caller decides what to trust.
 pub fn cbc_decrypt(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Option<Vec<u8>> {
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return None;
     }
-    let (words, nr) = key_schedule(key)?;
+    Some(Decryptor::new(key)?.cbc(iv, ciphertext))
+}
 
-    let mut out = Vec::with_capacity(ciphertext.len());
-    let mut previous = *iv;
-    for chunk in ciphertext.chunks(16) {
-        let mut block = [0u8; 16];
-        block.copy_from_slice(chunk);
-        let decrypted = decrypt_block(&block, &words, nr);
-        for i in 0..16 {
-            out.push(decrypted[i] ^ previous[i]);
+fn encrypt_block(block: &[u8; 16], words: &[[u8; 4]], nr: usize) -> [u8; 16] {
+    let double = |byte: u8| (byte << 1) ^ (0x1b & (byte >> 7).wrapping_neg());
+    let mut state = *block;
+    add_round_key(&mut state, words, 0);
+    for round in 1..=nr {
+        let source = state;
+        for c in 0..4 {
+            let column: [u8; 4] =
+                std::array::from_fn(|r| SBOX[source[r + 4 * ((c + r) % 4)] as usize]);
+            let all = column.iter().fold(0, |sum, byte| sum ^ byte);
+            for r in 0..4 {
+                state[r + 4 * c] = if round == nr {
+                    column[r]
+                } else {
+                    column[r] ^ all ^ double(column[r] ^ column[(r + 1) % 4])
+                };
+            }
         }
-        previous = block;
+        add_round_key(&mut state, words, round);
+    }
+    state
+}
+
+/// CBC with PKCS7 padding, for tests that need a message sealed under many IVs.
+#[cfg(test)]
+pub fn cbc_encrypt(key: &[u8], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+    let (words, nr) = key_schedule(key).unwrap();
+    let pad = 16 - plain.len() % 16;
+    let padded = [plain, &vec![pad as u8; pad]].concat();
+    let mut last = *iv;
+    let sealed = padded.as_chunks::<16>().0.iter().flat_map(|block| {
+        last = encrypt_block(&std::array::from_fn(|at| block[at] ^ last[at]), &words, nr);
+        last
+    });
+    sealed.collect()
+}
+
+/// AES-CTR as WinZip counts it: from one, lowest byte first, with no nonce.
+pub fn ctr_little_endian(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let (words, nr) = key_schedule(key)?;
+    let mut out = data.to_vec();
+    for (index, chunk) in out.chunks_mut(16).enumerate() {
+        let pad = encrypt_block(&(index as u128 + 1).to_le_bytes(), &words, nr);
+        for (byte, mask) in chunk.iter_mut().zip(pad) {
+            *byte ^= mask;
+        }
     }
     Some(out)
 }
@@ -204,9 +270,17 @@ fn pkcs7_strip(data: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The data without its PKCS7 padding, or as it is when it has none.
+pub fn unpadded(mut data: Vec<u8>) -> Vec<u8> {
+    if let Some(length) = pkcs7_strip(&data).map(<[u8]>::len) {
+        data.truncate(length);
+    }
+    data
+}
+
 /// Fraction of bytes a person could read, the test a real decryption passes and
 /// a wrong key does not.
-fn printable_ratio(data: &[u8]) -> f32 {
+pub fn printable_ratio(data: &[u8]) -> f32 {
     if data.is_empty() {
         return 0.0;
     }
@@ -217,7 +291,7 @@ fn printable_ratio(data: &[u8]) -> f32 {
     readable as f32 / data.len() as f32
 }
 
-fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
+pub fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -229,10 +303,10 @@ fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+pub const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+pub const B64_URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn from_base64(text: &[u8], alphabet: &[u8]) -> Option<Vec<u8>> {
+pub fn from_base64(text: &[u8], alphabet: &[u8]) -> Option<Vec<u8>> {
     let body: Vec<u8> = text.iter().copied().take_while(|&b| b != b'=').collect();
     let mut out = Vec::with_capacity(body.len() * 3 / 4);
     let mut acc = 0u32;
@@ -254,12 +328,12 @@ fn is_hex(byte: u8) -> bool {
     byte.is_ascii_hexdigit()
 }
 
-fn is_b64(byte: u8) -> bool {
+pub fn is_b64(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
 }
 
 /// Maximal runs of bytes that all satisfy `keep`, each at least `min` long.
-fn runs(data: &[u8], keep: impl Fn(u8) -> bool, min: usize) -> Vec<&[u8]> {
+pub fn runs(data: &[u8], keep: impl Fn(u8) -> bool, min: usize) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut start = None;
     for (i, &byte) in data.iter().enumerate() {

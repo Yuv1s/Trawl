@@ -567,7 +567,99 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    a key: the ZIP's CRC or AES verifier, steghide's checksum, or a flag coming out. Readable
    output from a wrong key proves nothing. This widens what the AES probe already does with a key
    it finds in the file. The pool belongs to the whole drop, not to one file, so slice 4 extends it
-   without a rebuild.
+   without a rebuild. Built 2026-12-22, not yet measured on the benchmark corpus.
+
+   **Design** (2026-12-22, before code).
+
+   - **When.** The walk collects keys and locks while its queue drains, then tries every lock with
+     every key. What opens goes back on the queue, may hold more keys, and the walk goes round
+     again until nothing new opens. Each lock remembers how far down the pool it got, so a pair is
+     tried once and the loop ends. It all runs under the walk's own 30 second clock, 64 MiB and
+     256 nodes, with the clock read between batches of keys.
+   - **The pool.** At most 1,024 keys, each one line of 1 to 64 characters, deduplicated, each with
+     where it came from. Two ranks. Strong: on a line holding pass, password, passphrase, pwd, key,
+     secret or pin, what follows the separator and each word on the line; in a binary file, a
+     printable run holding one of those words counts as a line, over the first 16 MiB. Weak, and
+     only while the pool is under 512: other lines of a text, whole metadata values and comments,
+     and what Mantis decoded. A trailing full stop or quote is tried on and off. Keys past the cap
+     are counted and the page says so.
+   - **Encoded tokens in prose.** A run of 12 or more base64 or hex characters inside a longer text
+     is handed to Mantis on its own, 16 to a text, under the existing probe budget. What it decodes
+     joins the pool.
+   - **Locks.**
+     - An encrypted ZIP entry, at any depth. ZipCrypto: the 12-byte header's check byte is a first
+       filter, right for about one wrong key in 128, and the CRC-32 of the whole unpacked entry is
+       the proof. WinZip AES (128, 192, 256; AE-1 and AE-2): the 2-byte verifier filters, and the
+       HMAC-SHA1 code over the ciphertext is the proof. Entries over 64 MiB, methods other than
+       stored and deflate, and PKWARE strong encryption are listed with the reason.
+     - Text up to 64 KiB, taken as it stands and as the base64 and hex runs in it. As it stands:
+       Vigenère, Beaufort and Playfair, only when it holds a brace pair. Decoded: XOR with the key
+       repeated, and AES in CBC and ECB, with keys of 16, 24 or 32 bytes read as text, hex or
+       base64, and the IV from the pool, zero, or the ciphertext's own first block.
+     - A binary file no reader recognises: the same XOR and AES, plus XOR with each single byte.
+   - **Proof.** A flag, or for the binary case a file whose signature sits at offset 0 and whose own
+     structure gives its length. The flag has to carry a known or configured tag. Vigenère and its
+     kin keep braces in place, so a wrong key makes some tag by chance: three letters come up once
+     in 17,576 tries, and 1,024 keys under three ciphers is 3,072. So under those ciphers the whole
+     word before the brace must be a known tag of four letters or more, or the text must also read
+     as English. Nothing else is reported, however readable.
+   - **Where it lives.** ZipCrypto, SHA-1, HMAC, PBKDF2 and AES encryption are written in Rust, with
+     published test vectors. `zip_try_keys` reads an entry's first bytes and returns the keys that
+     pass the filter; `zip_open` takes one key and returns the entry only when the proof holds. The
+     pool is a small TypeScript class the walk owns, so slice 4 can hand one pool to several walks.
+   - **What a person sees.** The node's name says what opened it and where the key was:
+     `flag.txt, opened with "hunter2" from PNG text Comment`. That one string reaches the solve
+     path, the followed list and the writeup. The archive view shows the same on the entry. A lock that stays
+     shut says how many keys were tried.
+   - **Not in this slice.** OpenSSL's salted format, keys derived by hashing a pool string, case
+     changes or any other mangling of a key, passwords in CP437, and encrypted PDFs.
+   - **Done when.** Generated fixtures, no new binaries: a ZipCrypto entry and an AES-256 entry each
+     opened by a password in a text entry beside them; the same with the password base64 in prose;
+     a password inside a first locked entry that opens a second; a PNG text chunk's password opening
+     a ZIP appended to the PNG; a hex AES-CBC blob and a key in different entries; a Vigenère flag
+     and a XORed PNG whose keys sit in a comment; an entry whose password is nowhere, listed with
+     the count; a wrong key that passes the check byte refused by the CRC; a tampered AES entry
+     refused by its HMAC; a pool of 5,000 lines capped and said so; 300 locked entries against a
+     full pool finishing inside the clock; a Vigenère text under 1,024 wrong keys reporting nothing.
+
+   **After the design review** (Codex Sol, high, 2026-12-22). These replace what they contradict above.
+
+   - Under the classical ciphers a flag needs a whole known tag of four letters or more, and only
+     the first 64 strong keys are tried on the tag alone: 64 keys, 3 ciphers and 2 such tags against
+     26^4 is one false flag in about 1,200 texts. Any other key also needs the text to read as
+     English. Playfair is left out: it drops the braces, so nothing it gives can be proved. XOR
+     and AES need a named flag in output that is at least 85% printable.
+   - An IV comes only from a line that names one (`iv`, `nonce`), zero, or the first block. At most
+     8, so a blob costs keys times 10 and never keys times keys.
+   - At most 256 locked entries are kept, and 64 enciphered texts or files beside them. The rest of
+     the entries are listed as not tried.
+   - Locks are tried after every 16 nodes as well as when the queue drains, and what opens is read
+     at once, so ordinary files can't use up the nodes first. While files are still waiting, locks
+     get at most 10 of the 30 seconds. Enciphered texts and files wait for the queue to drain and
+     for the entries, since only an archive can say a key is wrong. The entries leave them 5 seconds. The page's own watchdog
+     (`supervisor.ts`) already ends a worker that stops answering.
+   - The pool only grows at its end and drops nothing, so a lock's place in it stays true. Strong
+     and weak keys have 512 places each, so neither crowds the other out.
+   - `zip_open` unpacks under the room left in the walk's 64 MiB, whatever size the entry claims.
+   - Under ZipCrypto a wrong key passes both the check byte and the CRC about once in 5 x 10^11
+     tries, or 6 in 10 million for 300 entries against 1,024 keys. That is accepted, and the first
+     key that passes is the one shown. An entry that unpacks to nothing proves nothing.
+   - Keys are UTF-8 as written, with no normalisation, 1 to 64 characters.
+   - A run of base64 or hex inside a longer text goes to Mantis only when it decodes to readable
+     text or a file Trawl knows. Mantis's solvers spent the walk's whole 30 seconds on 16 runs of noise.
+   - A key close to the right one can give a flag too: under XOR `hunter3` turns `xor_again` into
+     `xnr_agaio`, and a Vigenère key sharing four letters keeps the tag. So a message is
+     tried with every key and the answer that reads best is shown, with how many there were. Two
+     answers that differ only in digits score the same, and the key written first wins. Among files, a PNG
+     whose checksums hold wins; a ZIP, JPEG or PDF is not checked that far. With only
+     the near miss in the file, that is what gets reported.
+   - The 300-entry test means no hang and an honest reason. AES costs about 1,024 key derivations an
+     entry at most, so on a slower PC the later entries say time ran out and after how many.
+   - Messages are looked for in up to 1 MiB of unrecognised bytes. Longer ones are only tried as files.
+   - Reviewed by two subagents on different models: Codex Astra declined the topic.
+   - Added to "Done when": a locked entry listed before 250 ordinary ones still opens; a forged size
+     on a deflate bomb stops at the limit; the 300-entry test runs on AES-256; 300 locks show the cap.
+
 4. **Several files at once.** Take every file in a drop, paste or pick; today `+page.svelte` and
    `DropSurface.svelte` read only `files[0]`. A dropped folder and a handout ZIP count as the same
    kind of set. Work in two passes: read every file, then retry every lock with the full pool, so

@@ -463,10 +463,7 @@ pub fn inflate(data: &[u8], wrapper: Wrapper, limit: usize) -> Inflated {
     found
 }
 
-/// A packed result: a u32 length, that many bytes of JSON, then the output.
-///
-/// Laid out over the output's own buffer rather than beside it, since at the sizes a
-/// bitmap reaches a second copy is most of what the call would cost.
+/// An unpacked stream and what was wrong with it, laid out by [`pack`].
 pub fn packed(found: Inflated) -> Vec<u8> {
     let mut meta = String::from("{");
     match &found.error {
@@ -481,8 +478,15 @@ pub fn packed(found: Inflated) -> Vec<u8> {
     meta.push(',');
     push_number(&mut meta, "trailing", found.trailing);
     meta.push('}');
+    pack(&meta, found.output)
+}
 
-    let mut out = found.output;
+/// A packed result: a u32 length, that many bytes of JSON, then the output.
+///
+/// Laid out over the output's own buffer rather than beside it, since at the sizes a
+/// bitmap reaches a second copy is most of what the call would cost.
+pub fn pack(meta: &str, output: Vec<u8>) -> Vec<u8> {
+    let mut out = output;
     let head = 4 + meta.len();
     let length = out.len();
     out.resize(length + head, 0);

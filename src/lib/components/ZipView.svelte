@@ -212,6 +212,15 @@
 						<td colspan="6"><span class="label">comment</span> {entry.comment}</td>
 					</tr>
 				{/if}
+				{#if entry.openedWith}
+					<tr class="aside">
+						<td colspan="6">
+							<span class="label">password</span>
+							<span class="mono key">{entry.openedWith.key}</span>
+							<span class="muted">from {entry.openedWith.origin}</span>
+						</td>
+					</tr>
+				{/if}
 				{#if entry.text && i < CONTENTS_SHOWN}
 					<tr class="aside">
 						<td colspan="6">
@@ -253,8 +262,8 @@
 
 	{#if locked.length > 0}
 		<p class="footnote">
-			Trawl doesn't crack archive passwords. That means guessing until a checksum matches, which is
-			a job for dedicated software on your own hardware.
+			Trawl tries passwords it finds written in this file and doesn't guess others. Guessing until a
+			checksum matches is a job for dedicated software on your own hardware.
 		</p>
 	{/if}
 </div>
@@ -381,6 +390,11 @@
 
 	tr.aside .label {
 		margin-right: var(--s2);
+	}
+
+	.key {
+		color: var(--text);
+		user-select: all;
 	}
 
 	.content {

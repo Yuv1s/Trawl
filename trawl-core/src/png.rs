@@ -132,7 +132,7 @@ impl fmt::Display for PngError {
     }
 }
 
-const CRC_TABLE: [u32; 256] = {
+pub const CRC_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut n = 0;
     while n < 256 {
@@ -148,7 +148,7 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
-/// Exposed so tests elsewhere can build valid PNG chunks.
+/// The same checksum ZIP uses.
 pub fn crc_of(bytes: &[u8]) -> u32 {
     crc32(bytes)
 }

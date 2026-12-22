@@ -45,7 +45,9 @@ Some files hide things in their structure, so Trawl reads these formats the way
 their own software does and then looks at what that software skips:
 
 - ZIP archives are read twice, through the headers and through the directory, and
-  any disagreement is reported. Each entry is unpacked and scanned where it sits.
+  any disagreement is reported. Each entry is unpacked and scanned where it sits. A
+  locked entry is tried with the passwords written elsewhere in the same file, and so
+  is anything that looks enciphered. Trawl doesn't guess passwords.
 - PDFs are searched for every object, then compared with the cross-reference table,
   which shows up leftovers from an earlier revision. Compressed streams get inflated
   and scanned.

@@ -20,7 +20,10 @@ import init, {
 	wav_lsb_sweep,
 	wav_spectrogram,
 	wav_structure,
+	key_trial,
+	zip_open,
 	zip_structure,
+	zip_try_keys,
 	pdf_structure,
 	binary_structure,
 	registry_hive,
@@ -64,6 +67,7 @@ import type {
 } from './protocol';
 import { attack, looksLikeRsa, parse } from '$lib/analysis/rsa';
 import { isJpegError, isWavError } from './protocol';
+import { KEYS_KEPT, KeyPool, type Key } from './keys';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
 const ready = init();
@@ -171,6 +175,20 @@ const RECURSION_TIME_LIMIT = 30_000;
 const RECURSION_SKIPS_LISTED = 512;
 /** Findings kept from across the tree. A nested file can hold as many as a root can. */
 const RECURSION_FINDINGS_KEPT = 20_000;
+
+/** Locked ZIP entries kept to try passwords on, and pieces of enciphered text or bytes. */
+const ENTRY_LOCKS = 256;
+const CIPHER_LOCKS = 64;
+/** Files read between one round of trying locks and the next, and what those rounds may take
+ *  of the clock while there are files waiting. */
+const UNLOCK_EVERY = 16;
+const UNLOCK_TIME = 10_000;
+/** What locked entries leave of the clock while an enciphered text or file is untried. */
+const CIPHER_TIME = 5_000;
+/** Least room left worth unpacking a locked entry into: `zip_open` wants this much to tell. */
+const UNLOCK_ROOM = 1 << 16;
+/** `MESSAGE_CAP` in key_trial.rs. */
+const MESSAGE_LIMIT = 1 << 20;
 
 const BUDGET_SPENT = 'recursion budget exhausted';
 const CLOCK_SPENT = 'the time budget for nested files ran out';
@@ -433,10 +451,22 @@ function withInflatedText(bytes: Uint8Array, structure: Structure | null): Uint8
 	return combined;
 }
 
+/** Refused as it stands, though a password from the file may still open it. */
+const ENCRYPTED = 'encrypted';
+
 /** Why an entry cannot be opened whatever the budgets say, if it cannot. */
 function whyNotOpened(entry: ZipEntry, fileLength: number): string | null {
 	if (entry.dataOffset === null) return 'the directory points here, but there is no header';
-	if (entry.encrypted) return 'encrypted';
+	if (entry.encrypted) {
+		if (!entry.lock) return 'encrypted, in a way Trawl does not open';
+		if (!readableMethod(entry.lock.method)) {
+			return `encrypted, over ${entry.lock.method} compression, which Trawl does not read`;
+		}
+		if (entry.compressed > RECURSION_AGGREGATE_LIMIT) {
+			return 'encrypted, and larger than Trawl opens';
+		}
+		return entry.dataOffset < fileLength ? ENCRYPTED : 'encrypted, with its data cut off';
+	}
 	if (!readableMethod(entry.method) && !readableMethod(entry.localMethod)) {
 		return `${entry.method} compression, which Trawl does not read`;
 	}
@@ -565,6 +595,42 @@ function leadingText(bytes: Uint8Array): Uint8Array {
 	return end < 0 ? bytes : bytes.subarray(0, end);
 }
 
+/** Text longer than this is prose. */
+const CIPHER_TEXT = 1 << 16;
+const ENCODED_RUNS = 16;
+
+/** Whether a text has a flag's braces, or a run long enough to be an encoded cipher. */
+function maybeCipher(text: string): boolean {
+	const brace = text.indexOf('{');
+	return (brace >= 0 && text.includes('}', brace)) || /[A-Za-z0-9+/=_-]{16}/.test(text);
+}
+
+function decodeRun(run: string): Uint8Array {
+	if (/^(?:[0-9a-f]{2})+$/i.test(run)) {
+		return Uint8Array.from(run.match(/../g)!, (pair) => parseInt(pair, 16));
+	}
+	try {
+		return Uint8Array.from(atob(run), (char) => char.charCodeAt(0));
+	} catch {
+		return new Uint8Array();
+	}
+}
+
+/** Runs of base64 or hex inside a longer text, which Mantis can't see for the words around them.
+ *  Only those that decode to something: its solvers take seconds over noise. */
+function encodedRuns(bytes: Uint8Array, flagTags: string): string[] {
+	const text = new TextDecoder('latin1').decode(bytes.subarray(0, PROBE_MAX));
+	const whole = text.trim();
+	const runs: string[] = [];
+	for (const [run] of text.matchAll(/[A-Za-z0-9+/]{10,}={0,2}/g)) {
+		if (run.length < 12 || run === whole || /^\d+$/.test(run)) continue;
+		const inside = decodeRun(run);
+		if (!looksLikeText(inside) && formatOf(inside, flagTags) === null) continue;
+		if (runs.push(run) >= ENCODED_RUNS) break;
+	}
+	return runs;
+}
+
 /** One from each list in turn, then the rest of the longer ones. */
 function interleave<T>(...lists: T[][]): T[] {
 	const out: T[] = [];
@@ -597,10 +663,32 @@ type NodeItem = {
 	/** True once it turns out to have been read already, inside something else. */
 	gone?: () => boolean;
 	open: () => Opening;
+	/** What was enciphered, to tell the flags a key brought out from those there already. */
+	original?: Uint8Array;
 	/** Bytes charged when it was extracted, before its turn came. */
 	held?: number;
+	/** Set on an encrypted ZIP entry, which waits for a password instead of being opened. */
+	lock?: Lock;
 	/** For a node Mantis made: how it was made, and the flags it holds that its input did not. */
 	mantis?: { detector: string; reason: string; flags: string[] };
+};
+
+/** What a key made of a lock. */
+type Unlocked = { key: Key | null; how: string; bytes: Uint8Array; damage: string | null };
+
+/** Something only a key opens, waiting for one. */
+type Lock = {
+	item: NodeItem;
+	/** The ZIP entry, whose listing says what became of it. Text and bytes only might be locked,
+	 *  so one that stays shut goes unsaid. */
+	entry?: ZipEntry;
+	/** Keys tried in one go, few enough that the clock is read often. */
+	batch: number;
+	/** How far down the pool, and down the keys that opened something else, this has got. */
+	tried: number;
+	provenTried: number;
+	attempted: boolean;
+	open: (keys: Key[], first: boolean, room: number) => Unlocked | null;
 };
 
 /** A stream a sweep found worth reading in full, while what it comes from is still alive. */
@@ -638,6 +726,7 @@ type Followed = {
 	survey: Survey;
 	structure: Structure | null;
 	zip: ZipArchive | null;
+	pdf: PdfStructure | null;
 	sqlite: SqliteDatabase | null;
 	streams: Stream[];
 };
@@ -655,6 +744,13 @@ class Walk {
 	private loose: Stream[] = [];
 	private readonly queue: (NodeItem | ProbeItem | null)[] = [];
 	private ids = 0;
+	readonly pool = new KeyPool();
+	/** Keys that opened an entry, tried on the others first: an archive tends to share one. */
+	private readonly proven: Key[] = [];
+	private readonly locks: Lock[] = [];
+	private ciphers = 0;
+	private entryLocks = 0;
+	private unlockTime = 0;
 	/** Nodes admitted, whether their run ended analysed or in an error. */
 	analysed = 0;
 	/** Nodes never admitted, listed or not. */
@@ -685,12 +781,229 @@ class Walk {
 	}
 
 	async run(): Promise<void> {
-		for (let head = 0; head < this.queue.length; head += 1) {
-			const item = this.queue[head]!;
-			this.queue[head] = null;
-			if (item.kind === 'node') await this.visit(item);
-			else await this.probe(item).catch((error: unknown) => this.failed(item, error));
+		let head = 0;
+		// What a key opens can queue more, and hold the key to something else.
+		do {
+			for (; head < this.queue.length; head += 1) {
+				const item = this.queue[head]!;
+				this.queue[head] = null;
+				if (item.kind === 'node') await this.visit(item);
+				else await this.probe(item).catch((error: unknown) => this.failed(item, error));
+				if (head % UNLOCK_EVERY === UNLOCK_EVERY - 1) await this.unlock(true, UNLOCK_TIME);
+			}
+		} while ((await this.unlock(true)) || (await this.unlock(false)) || (await this.unlock(true)));
+		for (const { item, entry, tried } of this.locks) {
+			if (entry) this.stayShut(item, entry, this.stillShut(tried));
 		}
+	}
+
+	private stillShut(tried: number): string {
+		if (RECURSION_AGGREGATE_LIMIT - this.expandedBytes < UNLOCK_ROOM)
+			return 'encrypted, and the recursion budget is exhausted';
+		const { length } = this.pool.keys;
+		if (length === 0) return 'encrypted, and Trawl found no password in this file';
+		const keys = `${length.toLocaleString()} possible ${length === 1 ? 'password' : 'passwords'}`;
+		if (tried < length)
+			return `encrypted, and time ran out after ${tried.toLocaleString()} of ${keys} in this file`;
+		return length === 1
+			? 'encrypted, and the one possible password in this file did not open it'
+			: `encrypted, and none of ${keys} in this file opened it`;
+	}
+
+	private stayShut(item: NodeItem, entry: ZipEntry, reason: string): void {
+		entry.notOpened = reason;
+		this.skip(item, 'skipped', reason);
+	}
+
+	/**
+	 * Tries every locked entry, or everything that may be enciphered, with each key it has not
+	 * had yet, for as long as `allowed` lasts, and reads what opens at once. Returns whether
+	 * anything did. Only an archive says when a key is wrong: a near miss can decipher to a
+	 * flag, so those wait until every file has been read, and see every key together.
+	 */
+	private async unlock(entries: boolean, allowed = Infinity): Promise<boolean> {
+		const started = performance.now();
+		let opened = false;
+		for (const lock of this.locks.filter(({ entry }) => !!entry === entries)) {
+			for (;;) {
+				const fresh = entries && this.proven.length > lock.provenTried;
+				if (lock.attempted && !fresh && lock.tried >= this.pool.keys.length) break;
+				const spent = this.unlockTime + performance.now() - started;
+				// Counted each time, since what an entry held can be waiting too.
+				const waiting = entries && this.locks.some((other) => !other.entry && !other.attempted);
+				const reserve = waiting ? CIPHER_TIME : 0;
+				if (spent > allowed || performance.now() > this.deadline - reserve || this.late()) {
+					this.unlockTime = spent;
+					return opened;
+				}
+				const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes;
+				if (room < UNLOCK_ROOM) break;
+				const from = fresh ? this.proven : this.pool.keys;
+				const at = fresh ? lock.provenTried : lock.tried;
+				const keys = from.slice(at, at + lock.batch);
+				if (fresh) lock.provenTried += keys.length;
+				else lock.tried += keys.length;
+				const first = !lock.attempted;
+				lock.attempted = true;
+
+				let found: Unlocked | null;
+				try {
+					found = lock.open(keys, first, room);
+				} catch {
+					this.locks.splice(this.locks.indexOf(lock), 1);
+					const reason = 'encrypted, and Trawl failed while trying passwords on it';
+					if (lock.entry) this.stayShut(lock.item, lock.entry, reason);
+					break;
+				}
+				if (!found) {
+					// Stopped part way through these keys, so they don't count as tried.
+					if (this.clockRanOut && !fresh) lock.tried = at;
+					continue;
+				}
+				this.locks.splice(this.locks.indexOf(lock), 1);
+				opened = true;
+				const reading = performance.now();
+				await this.read(lock, found);
+				this.unlockTime -= performance.now() - reading;
+				break;
+			}
+			// What opened can hold a key the next ciphertext should see with the rest.
+			if (opened && !entries) break;
+		}
+		this.unlockTime += performance.now() - started;
+		return opened;
+	}
+
+	/** Hangs what a key opened where the lock was. */
+	private async read({ item, entry }: Lock, found: Unlocked): Promise<void> {
+		const { key, how, bytes, damage } = found;
+		// The page splits a path on ' / ', so a name can't hold one.
+		const source = key
+			? `"${key.text}" from ${cut(key.origin, 48)}`.replaceAll(' / ', '\u00a0/ ')
+			: '';
+		if (entry && key) {
+			if (!this.proven.includes(key)) this.proven.push(key);
+			key.used = true;
+			entry.openedWith = { key: key.text, origin: key.origin };
+			entry.notOpened = undefined;
+			entry.readError = damage ?? undefined;
+			if (item.parent.depth === 0) this.show(entry, bytes);
+		} else if ((await this.seen.find(bytes)) !== undefined) {
+			// Something else read the same thing without a key.
+			return;
+		}
+
+		const written = entry ? [] : scanFlags(item.original!, this.flagTags).flags.map((f) => f.text);
+		const flags = entry ? [] : scanFlags(bytes, this.flagTags).flags.map((f) => f.text);
+		const name = entry
+			? `${cut(item.name, 32)}, opened with ${source}`
+			: `${cut(item.name, 32)}: ${how}${key ? ` with ${source}` : ''}`;
+		await this.visit({
+			...item,
+			lock: undefined,
+			name: cut(name, NAME_LENGTH),
+			size: bytes.length,
+			open: () => ({ bytes, damage }),
+			mantis: entry
+				? undefined
+				: {
+						detector: how,
+						reason: key ? `key ${source}` : 'every single byte was tried',
+						flags: [...new Set(flags)].filter((text) => !written.includes(text))
+					}
+		});
+	}
+
+	/** Puts an opened entry's content where the archive view shows any other entry's. */
+	private show(entry: ZipEntry, raw: Uint8Array): void {
+		if (raw.length === 0) return;
+		if (this.inflate.keep(raw.length)) entry.bytes = raw.slice();
+		entry.flags = this.inflate.scan(raw, this.flagTags).map((flag) => flag.text);
+		if (printableRatio(raw) >= 0.85 && this.inflate.keep(Math.min(raw.length, ZIP_TEXT_PREVIEW))) {
+			entry.text = preview(raw, ZIP_TEXT_PREVIEW);
+		}
+	}
+
+	/** An encrypted entry's lock, over the data its sizes describe, or each way they do. */
+	private entryLock(bytes: Uint8Array, entry: ZipEntry, item: NodeItem): Lock {
+		const { strength, check, method } = entry.lock!;
+		const start = entry.dataOffset!;
+		const fits = entry.compressed > 0 && start + entry.compressed <= bytes.length;
+		const longest = entry.readLength ?? entry.compressed;
+		const lengths = [...new Set(fits ? [entry.compressed, longest] : [longest])];
+		const head = bytes.subarray(start, start + Math.max(...lengths)).subarray(0, 18);
+		return {
+			item,
+			entry,
+			batch: strength === 0 ? 1024 : 32,
+			tried: 0,
+			provenTried: 0,
+			attempted: false,
+			open: (keys, _first, room) => {
+				const texts = keys.map((key) => key.text);
+				const deflated = method === 'deflate';
+				const crc = parseInt(entry.crc, 16);
+				const limit = Math.min(STREAM_LIMIT, room);
+				for (const index of zip_try_keys(head, strength, check, texts)) {
+					for (const length of lengths) {
+						if (this.late()) return null;
+						const data = bytes.subarray(start, start + length);
+						const packed = zip_open(data, strength, check, deflated, crc, texts[index], limit);
+						if (packed.length === 0) continue;
+						const found = unpackOpened(packed);
+						// An empty entry passes its checksum under any password.
+						if (found.output.length === 0) continue;
+						return { key: keys[index], how: '', bytes: found.output, damage: damageOf(found) };
+					}
+				}
+				return null;
+			}
+		};
+	}
+
+	/** Text or bytes that may be enciphered under a key written somewhere else in the file. */
+	cipher(parent: NestedArtifact, origin: string, name: string, bytes: Uint8Array): void {
+		if (parent.depth >= RECURSION_MAX_DEPTH || this.ciphers >= CIPHER_LOCKS) return;
+		const text = looksLikeText(bytes);
+		if (bytes.length < 8 || bytes.length > (text ? CIPHER_TEXT : STREAM_LIMIT)) return;
+		if (text && !maybeCipher(new TextDecoder('latin1').decode(bytes))) return;
+		this.ciphers += 1;
+		this.locks.push({
+			item: {
+				kind: 'node',
+				parent,
+				origin,
+				name,
+				source: 'mantis',
+				offset: 0,
+				size: bytes.length,
+				original: bytes,
+				open: () => null
+			},
+			// A message is judged against every key at once, since a near miss can look right alone.
+			// Past this length `key_trial` looks only for files, which prove themselves.
+			batch: bytes.length <= MESSAGE_LIMIT ? 2 * KEYS_KEPT : 32,
+			tried: 0,
+			provenTried: 0,
+			attempted: false,
+			open: (keys, first) => {
+				const packed = key_trial(
+					bytes,
+					text,
+					keys.map((key) => key.text),
+					Uint8Array.from(keys, (key) => Number(key.sure)),
+					this.pool.ivs,
+					first,
+					this.flagTags
+				);
+				if (packed.length === 0) return null;
+				const { key, how, output } = unpackOpened(packed) as Opened & {
+					key: number | null;
+					how: string;
+				};
+				return { key: key === null ? null : keys[key], how, bytes: output, damage: null };
+			}
+		});
 	}
 
 	/** A probe that threw is listed where its node would have been, so the rest still run. */
@@ -833,6 +1146,16 @@ class Walk {
 
 	private async visit(item: NodeItem): Promise<void> {
 		if (item.gone?.()) return;
+		if (item.lock) {
+			if (this.entryLocks < ENTRY_LOCKS) {
+				this.entryLocks += 1;
+				this.locks.push(item.lock);
+			} else {
+				const reason = `encrypted, and past the ${ENTRY_LOCKS} locked entries Trawl tries`;
+				this.stayShut(item, item.lock.entry!, reason);
+			}
+			return;
+		}
 		const stopped = item.refused ?? this.refusal(item);
 		if (stopped) return this.skip(item, 'skipped', stopped);
 
@@ -1118,7 +1441,7 @@ class Walk {
 		parent: NestedArtifact,
 		origin: string,
 		bytes: Uint8Array,
-		{ survey, structure, zip, sqlite, streams }: Followed,
+		{ survey, structure, zip, pdf, sqlite, streams }: Followed,
 		probing: boolean
 	): void {
 		this.loose = [];
@@ -1146,6 +1469,33 @@ class Walk {
 			}
 		}
 
+		const from = parent.name;
+		if (looksLikeText(bytes)) {
+			// What Trawl added to the name can hold a word like "key", which labels nothing.
+			const label = from.split(' with "')[0];
+			this.pool.read(new TextDecoder().decode(bytes.subarray(0, PROBE_MAX)), from, label);
+		} else {
+			this.pool.readBinary(bytes.subarray(0, STREAM_LIMIT), from);
+		}
+		for (const [name, content] of strings) {
+			if (typeof content === 'string' && content.length <= PROBE_MAX) {
+				this.pool.read(content, parent.depth === 0 ? name : `${name} in ${from}`, name);
+				this.cipher(parent, origin, name, new TextEncoder().encode(content));
+			}
+		}
+		for (const { compressed, kind, keyword, text } of structure?.text ?? []) {
+			if (compressed) this.pool.read(text, `${kind} ${keyword}`);
+		}
+		for (const { stream, number } of pdf?.objects ?? []) {
+			if (stream?.text) this.pool.read(stream.text, `PDF object ${number}`);
+		}
+		if (survey.format === null)
+			this.cipher(parent, origin, looksLikeText(bytes) ? 'text' : 'bytes', bytes);
+
+		if (probing && looksLikeText(bytes)) {
+			for (const run of encodedRuns(bytes, this.flagTags)) strings.push(['encoded text', run]);
+		}
+
 		// The only bytes handed over are the node's own.
 		const probes = strings.flatMap(
 			([name, content]) =>
@@ -1165,9 +1515,10 @@ class Walk {
 		const read: (readonly [number, number])[] = [];
 		const entries: NodeItem[] = [];
 		for (const entry of zip?.entries ?? []) {
-			const refused = whyNotOpened(entry, bytes.length) ?? undefined;
-			if (!refused && (entry.readLength ?? entry.compressed) === 0) continue;
-			entries.push({
+			const why = whyNotOpened(entry, bytes.length) ?? undefined;
+			const refused = why === ENCRYPTED ? undefined : why;
+			if (!why && (entry.readLength ?? entry.compressed) === 0) continue;
+			const item: NodeItem = {
 				kind: 'node',
 				parent,
 				origin,
@@ -1177,7 +1528,9 @@ class Walk {
 				size: entry.uncompressed,
 				refused,
 				open: () => this.openEntry(bytes, entry, read)
-			});
+			};
+			if (why === ENCRYPTED) item.lock = this.entryLock(bytes, entry, item);
+			entries.push(item);
 		}
 
 		// A signature inside something this archive already read was read when that was, and the
@@ -1486,6 +1839,8 @@ async function readNode(
 			children: []
 		});
 		text.findings = walk.keep(own);
+		walk.pool.read(new TextDecoder().decode(bytes), name, '');
+		walk.cipher(text, origin, 'text', bytes);
 		return text;
 	}
 	const walked = JSON.parse(png_structure(bytes, flagTags)) as Structure;
@@ -1840,7 +2195,13 @@ async function readNode(
 		...[...findings, ...gifFindings].filter((finding) => !said.has(finding.text))
 	]);
 
-	walk.follow(artifact, origin, bytes, { survey, structure, zip, sqlite, streams }, !item.mantis);
+	walk.follow(
+		artifact,
+		origin,
+		bytes,
+		{ survey, structure, zip, pdf, sqlite, streams },
+		!item.mantis
+	);
 
 	return artifact;
 }
@@ -2083,7 +2444,7 @@ async function analyseRoot(
 			...leadsOf(bytes, pixels.inflated, held.image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap)
 		]);
-		walk.follow(top, '', bytes, { survey, structure, zip, sqlite, streams }, true);
+		walk.follow(top, '', bytes, { survey, structure, zip, pdf, sqlite, streams }, true);
 		await walk.run();
 	} catch {
 		crashed.push('nested file');
@@ -2126,6 +2487,11 @@ async function analyseRoot(
 	if (zip?.capped) {
 		notes.push(
 			`Trawl stopped reading local headers at ${zip.entries.length.toLocaleString()}. Entries the directory lists were still opened, and any others past that point were not found.`
+		);
+	}
+	if (walk.pool.overflowed) {
+		notes.push(
+			`This file holds more possible passwords than the ${(2 * KEYS_KEPT).toLocaleString()} Trawl tries, so some were not tried.`
 		);
 	}
 	if (walk.tooLong > 0) {

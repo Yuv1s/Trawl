@@ -16,6 +16,7 @@ pub mod gif;
 pub mod inflate;
 pub mod jpeg;
 pub mod json;
+pub mod key_trial;
 pub mod mantis;
 pub mod pcap;
 pub mod pdf;
@@ -29,6 +30,7 @@ pub mod sqlite;
 pub mod survey;
 pub mod wav;
 pub mod zip;
+pub mod zip_lock;
 
 /// Everything that can be said about a file without knowing its format: flag
 /// shapes, strings, embedded signatures and entropy. The caller's flag tags decide
@@ -343,6 +345,83 @@ pub fn aes_probe(file: &[u8], tags: &str) -> String {
 #[wasm_bindgen]
 pub fn zip_structure(file: &[u8]) -> String {
     zip::json(file)
+}
+
+/// Which of these passwords get past an encrypted entry's quick check, by position.
+///
+/// Passing is a reason to run [`zip_open`], and proves nothing by itself.
+///
+/// @param head the first bytes of the entry's data, 18 or more
+/// @param strength 0 for ZipCrypto, 1 to 3 for WinZip AES
+#[wasm_bindgen]
+pub fn zip_try_keys(head: &[u8], strength: u8, check: u16, passwords: Vec<String>) -> Vec<u32> {
+    zip_lock::Lock::from_parts(strength, check)
+        .map(|lock| zip_lock::try_keys(head, lock, &passwords))
+        .unwrap_or_default()
+}
+
+/// An encrypted entry unpacked, packed like [`inflate_stream`], or empty when the
+/// archive's own checksum or signature says this password is wrong.
+#[wasm_bindgen]
+pub fn zip_open(
+    data: &[u8],
+    strength: u8,
+    check: u16,
+    deflated: bool,
+    crc: u32,
+    password: &str,
+    limit: usize,
+) -> Vec<u8> {
+    zip_lock::Lock::from_parts(strength, check)
+        .and_then(|lock| zip_lock::open(data, lock, deflated, crc, password, limit))
+        .map(inflate::packed)
+        .unwrap_or_default()
+}
+
+/// What enciphered text or an unrecognised file says under the key that reads best, or empty.
+///
+/// Packed like [`inflate_stream`], with JSON saying which key, by position, and the
+/// cipher. The key is null for a single byte, tried only when `singles` is set.
+///
+/// @param sure one byte per key: 1 when a flag's tag alone proves it under a letter cipher
+#[wasm_bindgen]
+pub fn key_trial(
+    data: &[u8],
+    as_text: bool,
+    keys: Vec<String>,
+    sure: &[u8],
+    ivs: Vec<String>,
+    singles: bool,
+    tags: &str,
+) -> Vec<u8> {
+    let tags = tag_list(tags);
+    let keys: Vec<key_trial::Key> = keys
+        .iter()
+        .enumerate()
+        .map(|(index, text)| key_trial::Key {
+            text,
+            sure: sure.get(index) == Some(&1),
+        })
+        .collect();
+    let found = if as_text {
+        key_trial::text(data, &keys, &ivs, &tags)
+    } else {
+        key_trial::file(data, &keys, &ivs, &tags, singles)
+    };
+    let Some(found) = found else {
+        return Vec::new();
+    };
+
+    let mut meta = String::from("{");
+    json::push_string(&mut meta, "key");
+    meta.push_str(
+        &found
+            .key
+            .map_or(":null,".to_string(), |key| format!(":{key},")),
+    );
+    json::push_field(&mut meta, "how", &found.how);
+    meta.push('}');
+    inflate::pack(&meta, found.plain)
 }
 
 /// What a PDF document holds, as JSON, or null when the file is not one.

@@ -172,7 +172,7 @@ export function writeupMarkdown(
 	const archive: string[] = [];
 	for (const entry of analysis.zip?.entries ?? []) {
 		archive.push(
-			`${clean(entry.name)}: ${entry.uncompressed.toLocaleString()} bytes, ${entry.method}${entry.undeclared ? ', not in directory' : ''}${entry.disagreement ? `, ${clean(entry.disagreement)}` : ''}${entry.readError ? `, ${clean(entry.readError)}` : ''}${entry.notOpened ? `, not opened: ${clean(entry.notOpened)}` : ''}`
+			`${clean(entry.name)}: ${entry.uncompressed.toLocaleString()} bytes, ${entry.method}${entry.undeclared ? ', not in directory' : ''}${entry.disagreement ? `, ${clean(entry.disagreement)}` : ''}${entry.openedWith ? `, opened with the password ${clean(entry.openedWith.key)} from ${clean(entry.openedWith.origin)}` : ''}${entry.readError ? `, ${clean(entry.readError)}` : ''}${entry.notOpened ? `, not opened: ${clean(entry.notOpened)}` : ''}`
 		);
 	}
 	sections.push(

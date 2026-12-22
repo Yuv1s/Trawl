@@ -44,7 +44,7 @@ pub struct Attempt {
 ///
 /// Its own inverse, which is why it turns up in puzzles, and why a Vigenère
 /// solver handed the right key still returns nonsense on it.
-fn beaufort(data: &[u8], key: &[u8]) -> Vec<u8> {
+pub fn beaufort(data: &[u8], key: &[u8]) -> Vec<u8> {
     let mut at = 0usize;
 
     data.iter()
@@ -74,7 +74,7 @@ fn letters_of(key: &str) -> Vec<u8> {
 }
 
 /// Where a result stops being another layer and starts being the answer.
-const READS: f32 = 0.5;
+pub const READS: f32 = 0.5;
 
 /// How many keys to offer for the layer underneath.
 ///

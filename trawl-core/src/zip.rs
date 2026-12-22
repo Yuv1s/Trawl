@@ -94,6 +94,33 @@ fn readable(raw: &[u8]) -> String {
         .collect()
 }
 
+/// What a local header says about how its entry is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Locked {
+    /// The high byte of the entry's time, which some writers check a password against
+    /// in place of the checksum.
+    ZipCrypto { time: u8 },
+    /// Key strength, and the compression the AES method stands in front of.
+    Aes { strength: u8, method: &'static str },
+    /// PKWARE's own scheme, which Trawl has no reader for.
+    Strong,
+}
+
+/// WinZip's AES details, from the extra field that carries them.
+fn aes_extra(mut extra: &[u8]) -> Option<Locked> {
+    while let (Some(id), Some(size)) = (u16_at(extra, 0), u16_at(extra, 2)) {
+        let body = extra.get(4..4 + size as usize)?;
+        if id == 0x9901 {
+            return Some(Locked::Aes {
+                strength: *body.get(4)?,
+                method: method_name(u16_at(body, 5)?),
+            });
+        }
+        extra = &extra[4 + size as usize..];
+    }
+    None
+}
+
 /// One file in the archive, as both places describe it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -122,6 +149,8 @@ pub struct Entry {
     /// a flag flipped so tools ask for a password the data was never locked with,
     /// which is reported as a disagreement and leaves the entry worth opening.
     pub encrypted: bool,
+    /// What it takes to try a password on it, when `encrypted` and Trawl can.
+    pub lock: Option<Locked>,
     /// True when the local header says its sizes follow the data rather than being in
     /// the header, the way a writer that cannot seek back has to do it.
     pub streamed: bool,
@@ -195,6 +224,15 @@ fn local_at(data: &[u8], at: usize) -> Option<Entry> {
         read_length: 0,
         // Bit zero is the archive saying its own data is encrypted.
         encrypted: flags & 1 == 1,
+        lock: match method {
+            _ if flags & 0x40 != 0 => Some(Locked::Strong),
+            99 => data
+                .get(name_at + name_len..name_at + name_len + extra_len)
+                .and_then(aes_extra),
+            _ => Some(Locked::ZipCrypto {
+                time: *data.get(at + 11)?,
+            }),
+        },
         // Bit three says the three fields above are zero here, and come after the data.
         streamed: flags & 8 != 0,
         comment: String::new(),
@@ -554,6 +592,7 @@ pub fn read(data: &[u8]) -> Option<Archive> {
                     data_offset: None,
                     read_length: 0,
                     encrypted: record.encrypted,
+                    lock: None,
                     streamed: false,
                     comment: record.comment.clone(),
                     undeclared: false,
@@ -694,6 +733,21 @@ pub fn json(data: &[u8]) -> String {
         out.push_str(&format!(":\"{:08x}\",", entry.crc));
         push_string(&mut out, "encrypted");
         out.push_str(if entry.encrypted { ":true," } else { ":false," });
+        push_string(&mut out, "lock");
+        match entry.lock.filter(|_| entry.encrypted) {
+            Some(Locked::ZipCrypto { time }) => {
+                let check = u16::from_be_bytes([(entry.crc >> 24) as u8, time]);
+                out.push_str(&format!(":{{\"strength\":0,\"check\":{check},"));
+                push_field(&mut out, "method", entry.method);
+                out.push_str("},");
+            }
+            Some(Locked::Aes { strength, method }) => {
+                out.push_str(&format!(":{{\"strength\":{strength},\"check\":0,"));
+                push_field(&mut out, "method", method);
+                out.push_str("},");
+            }
+            Some(Locked::Strong) | None => out.push_str(":null,"),
+        }
         push_string(&mut out, "undeclared");
         out.push_str(if entry.undeclared {
             ":true,"

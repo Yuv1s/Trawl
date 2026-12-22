@@ -249,7 +249,10 @@ function lsbPng(text: string | Uint8Array, width = 32, height = 32): Uint8Array<
 type Put = {
 	name: string;
 	data: Uint8Array;
-	method?: 0 | 8;
+	method?: 0 | 8 | 99;
+	flags?: number;
+	crc?: number;
+	extra?: Uint8Array;
 	/** What the entry holds once opened, where that is not `data.length`. */
 	size?: number;
 	/** What the local header claims, where it differs from the directory. */
@@ -301,32 +304,35 @@ function zipFile(entries: Put[]): Uint8Array<ArrayBuffer> {
 	const central: Uint8Array[] = [];
 	let offset = 0;
 
-	for (const { name, data, method = 0, size = data.length, local, stored } of entries) {
+	for (const { name, data, method = 0, size = data.length, local, stored, ...rest } of entries) {
+		const { flags = 0, crc = 0, extra = new Uint8Array() } = rest;
 		const nameBytes = ascii(name);
 		const claimed = stored ?? data.length;
 		const [localStored, localSize] = local ?? [claimed, size];
 		const header = concat(
 			ascii('PK\x03\x04'),
-			littleEndian([2, 20], [2, 0], [2, method], [2, 0], [2, 0], [4, 0]),
-			littleEndian([4, localStored], [4, localSize], [2, nameBytes.length], [2, 0]),
+			littleEndian([2, 20], [2, flags], [2, method], [2, 0], [2, 0], [4, crc]),
+			littleEndian([4, localStored], [4, localSize], [2, nameBytes.length], [2, extra.length]),
 			nameBytes,
+			extra,
 			data
 		);
 		central.push(
 			concat(
 				ascii('PK\x01\x02'),
-				littleEndian([2, 20], [2, 20], [2, 0], [2, method], [2, 0], [2, 0], [4, 0]),
+				littleEndian([2, 20], [2, 20], [2, flags], [2, method], [2, 0], [2, 0], [4, crc]),
 				littleEndian(
 					[4, claimed],
 					[4, size],
 					[2, nameBytes.length],
-					[2, 0],
+					[2, extra.length],
 					[2, 0],
 					[2, 0],
 					[2, 0]
 				),
 				littleEndian([4, 0], [4, offset]),
-				nameBytes
+				nameBytes,
+				extra
 			)
 		);
 		locals.push(header);
@@ -358,6 +364,89 @@ async function packed(name: string, inside: Uint8Array): Promise<Put> {
 		method: 8,
 		size: inside.length
 	};
+}
+
+function crcStep(crc: number, byte: number): number {
+	let value = (crc ^ byte) & 0xff;
+	for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+	return ((crc >>> 8) ^ value) >>> 0;
+}
+
+const crcOf = (bytes: Uint8Array) => ~bytes.reduce(crcStep, 0xffffffff) >>> 0;
+
+function zipCrypto(password: string, plain: Uint8Array): Uint8Array {
+	let [a, b, c] = [0x12345678, 0x23456789, 0x34567890];
+	const mix = (byte: number) => {
+		a = crcStep(a, byte);
+		b = (Math.imul(b + (a & 0xff), 134775813) + 1) >>> 0;
+		c = crcStep(c, b >>> 24);
+	};
+	ascii(password).forEach(mix);
+	return plain.map((byte) => {
+		const word = (c | 2) & 0xffff;
+		mix(byte);
+		return byte ^ ((Math.imul(word, word ^ 1) >>> 8) & 0xff);
+	});
+}
+
+/** AES-256 as WinZip has it: little-endian counter, ten bytes of HMAC on the end. */
+async function winZipAes(password: string, plain: Uint8Array, seed: number): Promise<Uint8Array> {
+	const salt = noise(16, seed);
+	const base = await crypto.subtle.importKey('raw', ascii(password), 'PBKDF2', false, [
+		'deriveBits'
+	]);
+	const derived = new Uint8Array(
+		await crypto.subtle.deriveBits(
+			{ name: 'PBKDF2', hash: 'SHA-1', salt, iterations: 1000 },
+			base,
+			66 * 8
+		)
+	);
+	const key = await crypto.subtle.importKey('raw', derived.slice(0, 32), 'AES-CTR', false, [
+		'encrypt'
+	]);
+	const blocks = Array.from({ length: Math.ceil(plain.length / 16) }, async (_, i) => {
+		const counter = concat(littleEndian([4, i + 1]), new Uint8Array(12));
+		const block = plain.slice(i * 16, i * 16 + 16);
+		return new Uint8Array(
+			await crypto.subtle.encrypt({ name: 'AES-CTR', counter, length: 64 }, key, block)
+		);
+	});
+	const body = concat(...(await Promise.all(blocks)));
+	const mac = await crypto.subtle.importKey(
+		'raw',
+		derived.slice(32, 64),
+		{ name: 'HMAC', hash: 'SHA-1' },
+		false,
+		['sign']
+	);
+	const tag = new Uint8Array(await crypto.subtle.sign('HMAC', mac, body)).slice(0, 10);
+	return concat(salt, derived.slice(64), body, tag);
+}
+
+/** An entry only its password opens. */
+async function locked(
+	name: string,
+	inside: Uint8Array,
+	password: string,
+	{ aes = false, deflate = false, seed = 1 } = {}
+): Promise<Put> {
+	const plain = deflate ? await deflated(inside, 'deflate-raw') : inside;
+	const method = deflate ? 8 : 0;
+	const crc = crcOf(inside);
+	if (!aes) {
+		const head = noise(12, seed);
+		head[11] = crc >>> 24;
+		const data = zipCrypto(password, concat(head, plain));
+		return { name, data, method, size: inside.length, flags: 1, crc };
+	}
+	const extra = concat(
+		littleEndian([2, 0x9901], [2, 7], [2, 2]),
+		ascii('AE\x03'),
+		littleEndian([2, method])
+	);
+	const data = await winZipAes(password, plain, seed);
+	return { name, data, method: 99, size: inside.length, flags: 1, extra };
 }
 
 function pdfFile(...objects: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -1934,4 +2023,241 @@ describe('a file built to get in the way', () => {
 			expect(response.notes?.join(' ')).toMatch(/time budget for nested files ran out/);
 		}
 	);
+
+	describe('with a password somewhere in it', () => {
+		const text = (name: string, content: string): Put => ({ name, data: ascii(content) });
+		const opened = (response: { nested?: { roots: NestedArtifact[] } | null }) =>
+			everyNode(response.nested?.roots ?? []).filter((node) => node.name.includes('opened with'));
+
+		it.each([
+			{ aes: false, deflate: false },
+			{ aes: false, deflate: true },
+			{ aes: true, deflate: false },
+			{ aes: true, deflate: true }
+		])('opens a locked ZIP entry with one from the entry beside it: %o', async (how) => {
+			const response = await analyse(
+				zipFile([
+					await locked('flag.txt', ascii(REAL), 'hunter2', how),
+					text('readme.txt', 'The password is "hunter2".')
+				])
+			);
+
+			expect(opened(response).map((node) => node.name)).toEqual([
+				'flag.txt, opened with "hunter2" from readme.txt'
+			]);
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+			const entry = response.zip!.entries[0];
+			expect(entry.openedWith).toEqual({ key: 'hunter2', origin: 'readme.txt' });
+			expect(entry.text).toBe(REAL);
+			expect(entry.notOpened).toBeUndefined();
+			expect(writeupMarkdown(response, [], [])).toContain(
+				'opened with the password `hunter2` from `readme.txt`'
+			);
+		});
+
+		it('reads one that is base64 in the middle of a sentence', async () => {
+			const response = await analyse(
+				zipFile([
+					await locked('flag.txt', ascii(REAL), 'correct-horse'),
+					text('note.txt', `Try ${btoa('correct-horse')} on the other file, then come back.`)
+				])
+			);
+
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+		});
+
+		it('uses one found inside an entry that was itself locked', async () => {
+			const response = await analyse(
+				zipFile([
+					await locked('last.txt', ascii(REAL), 'second'),
+					await locked('first.txt', ascii('password: second'), 'opening'),
+					text('readme.txt', 'password: opening')
+				])
+			);
+
+			expect(opened(response)).toHaveLength(2);
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+		});
+
+		it('opens a ZIP appended to a PNG with a text chunk', async () => {
+			const png = withChunks(plainPng(), pngChunk('tEXt', ascii('Comment\0hunter2')));
+			const archive = zipFile([await locked('flag.txt', ascii(REAL), 'hunter2', { aes: true })]);
+			const response = await analyse(concat(png, archive));
+
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+			expect(opened(response)[0].name).toMatch(/opened with "hunter2" from .*Comment/);
+		});
+
+		it('deciphers AES in one entry with a key from another', async () => {
+			const key = ascii('sixteen byte key');
+			const iv = noise(16, 5);
+			const aes = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['encrypt']);
+			const body = new Uint8Array(
+				await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, aes, ascii(`Well done: ${REAL}`))
+			);
+			const response = await analyse(
+				zipFile([text('cipher.txt', hex(concat(iv, body))), text('key.txt', 'sixteen byte key')])
+			);
+
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+		});
+
+		it('deciphers a Vigenère flag and a XORed PNG with keys from comments', async () => {
+			const word = 'orchard';
+			let at = 0;
+			const vigenere = REAL.replace(/[a-z]/g, (letter) => {
+				const shift = word.charCodeAt(at++ % word.length) - 97;
+				return String.fromCharCode(((letter.charCodeAt(0) - 97 + shift) % 26) + 97);
+			});
+			const png = withChunks(plainPng(), pngChunk('tEXt', ascii('Comment\0flag{under_the_xor}')));
+			const pad = ascii('longkey');
+			const response = await analyse(
+				zipFile([
+					text('cipher.txt', vigenere),
+					{ name: 'image.enc', data: png.map((byte, i) => byte ^ pad[i % pad.length]) },
+					text('notes.txt', 'key: orchard\nxor key: longkey')
+				])
+			);
+
+			const found = allFindings(response.nested!.roots);
+			expect(found).toContain(REAL);
+			expect(found).toContain('flag{under_the_xor}');
+		});
+
+		it('deciphers with the right key when a near one opened an entry or came first', async () => {
+			const key = ascii('hunter2');
+			const sealed = ascii(REAL).map((byte, at) => byte ^ key[at % key.length]);
+			const response = await analyse(
+				zipFile([
+					await locked('other.txt', ascii('nothing much'), 'hunter3'),
+					text('cipher.txt', hex(sealed)),
+					text('early.txt', 'password: hunter3'),
+					...Array.from({ length: 20 }, (_, i) => ({ name: `n${i}`, data: noise(64, i + 9) })),
+					text('late.txt', 'password: hunter2')
+				])
+			);
+
+			const flags = allFindings(response.nested!.roots).filter((found) => found.includes('{'));
+			expect(new Set(flags)).toEqual(new Set([REAL]));
+		});
+
+		it('spends nothing on runs in a text that decode to noise', async () => {
+			const runs = Array.from({ length: 2000 }, (_, i) => base64(noise(96, i + 1)));
+			const started = performance.now();
+			const response = await analyse(ascii(runs.map((run) => `one: ${run} and on`).join('\n')));
+
+			expect(performance.now() - started).toBeLessThan(10_000);
+			expect(response.nested?.roots).toEqual([]);
+		});
+
+		it('says how many it tried on an entry that stayed shut', async () => {
+			const words = Array.from({ length: 500 }, (_, i) => `word${i}`).join('\n');
+			const response = await analyse(
+				zipFile([
+					await locked('flag.txt', ascii(REAL), 'nowhere'),
+					await locked('aes.txt', ascii(REAL), 'nowhere', { aes: true }),
+					text('words.txt', words)
+				])
+			);
+
+			expect(opened(response)).toEqual([]);
+			for (const entry of response.zip!.entries.slice(0, 2)) {
+				expect(entry.notOpened).toMatch(/none of 50\d possible passwords in this file opened it/);
+			}
+		});
+
+		it('refuses an AES entry changed since it was locked', async () => {
+			const entry = await locked('flag.txt', ascii(REAL), 'hunter2', { aes: true });
+			entry.data[20] ^= 1;
+			const response = await analyse(zipFile([entry, text('readme.txt', 'password: hunter2')]));
+
+			expect(opened(response)).toEqual([]);
+			expect(response.zip!.entries[0].notOpened).toContain('possible password');
+		});
+
+		it('says when a file holds more of them than it tries', async () => {
+			const lines = Array.from({ length: 5000 }, (_, i) => `guess number ${i}`).join('\n');
+			const response = await analyse(
+				zipFile([await locked('flag.txt', ascii(REAL), 'nowhere'), text('lines.txt', lines)])
+			);
+
+			expect(response.notes?.join(' ')).toContain('more possible passwords than');
+		});
+
+		it('opens a locked entry listed before 250 ordinary ones', async () => {
+			const response = await analyse(
+				zipFile([
+					await locked('flag.txt', ascii(REAL), 'hunter2'),
+					text('readme.txt', 'password: hunter2'),
+					...Array.from({ length: 270 }, (_, i) => ({ name: `n${i}`, data: noise(64, i + 9) }))
+				])
+			);
+
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+		});
+
+		it.each([false, true])('opens a locked bomb only up to the limit, AES: %s', async (aes) => {
+			const bomb = await locked('bomb', new Uint8Array(40 * MEBIBYTE), 'hunter2', {
+				aes,
+				deflate: true
+			});
+			const response = await analyse(
+				zipFile([{ ...bomb, size: 10 }, text('readme.txt', 'password: hunter2')])
+			);
+
+			const [node] = opened(response);
+			expect(node.size).toBe(16 * MEBIBYTE);
+			expect(node.damage).toContain('only the first 16,777,216 bytes were read');
+		});
+
+		it('opens an entry whose directory claims less data than it has', async () => {
+			const entry = await locked('flag.txt', ascii(REAL), 'hunter2', { aes: true });
+			const lying: Put = { ...entry, stored: 20, local: [entry.data.length, REAL.length] };
+			const response = await analyse(zipFile([lying, text('readme.txt', 'password: hunter2')]));
+
+			expect(allFindings(response.nested!.roots)).toContain(REAL);
+		});
+
+		it(
+			'gets through 300 AES entries and a full pool inside its clock',
+			{ timeout: 180_000 },
+			async () => {
+				const entries = await Promise.all(
+					Array.from({ length: 300 }, (_, i) =>
+						locked(`e${i}`, ascii(`${i}`), 'nowhere', { aes: true, seed: i + 1 })
+					)
+				);
+				const lines = Array.from({ length: 1200 }, (_, i) => `password${i}: a${i}`).join('\n');
+				const started = performance.now();
+				const key = ascii('a77');
+				const sealed = hex(ascii(REAL).map((byte, at) => byte ^ key[at % key.length]));
+				const response = await analyse(
+					zipFile([...entries, text('lines.txt', lines), text('cipher.txt', sealed)])
+				);
+
+				expect(performance.now() - started).toBeLessThan(60_000);
+				expect(allFindings(response.nested!.roots)).toContain(REAL);
+				const reasons = response.zip!.entries.slice(0, 300).map((entry) => entry.notOpened ?? '');
+				expect(reasons.filter((why) => why.includes('past the 256'))).toHaveLength(44);
+				const tried =
+					/none of 5\d\d possible passwords|time ran out after [\d,]+ of 5\d\d possible/;
+				expect(reasons.filter((why) => tried.test(why))).toHaveLength(256);
+			}
+		);
+
+		it('reports nothing from a Vigenère text under keys that are all wrong', async () => {
+			const words = Array.from({ length: 1200 }, (_, i) =>
+				String.fromCharCode(...noise(8, i + 1).map((byte) => 97 + (byte % 26)))
+			);
+			const response = await analyse(
+				zipFile([
+					text('cipher.txt', 'wcvn{lfg_iegc_ogl}'),
+					text('words.txt', words.map((word) => `key: ${word}`).join('\n'))
+				])
+			);
+
+			const names = everyNode(response.nested!.roots).map((node) => node.name);
+			expect(names).toEqual(['cipher.txt', 'words.txt']);
+		});
+	});
 });

@@ -192,8 +192,13 @@ export type ZipEntry = {
 	/** How many bytes from `dataOffset` to read: the longest either description makes possible. */
 	readLength?: number;
 	crc: string;
-	/** The archive's own password flag. Trawl does not crack these. */
+	/** The archive's own password flag. */
 	encrypted: boolean;
+	/** What it takes to try a password, when Trawl can: `strength` is 0 for ZipCrypto and 1 to 3
+	 *  for WinZip AES, and `method` is the compression underneath. */
+	lock?: { strength: number; check: number; method: string } | null;
+	/** The password that opened it and where that was, filled in by the worker. */
+	openedWith?: { key: string; origin: string };
 	/** Only a local header names this; the directory does not, so `unzip -l` will not show it. */
 	undeclared: boolean;
 	comment: string;
