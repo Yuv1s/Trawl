@@ -1,4 +1,5 @@
 import type { Report } from '$lib/analysis/rsa';
+import type { Known } from './keys';
 
 export type Chunk = {
 	kind: string;
@@ -1000,8 +1001,26 @@ export type NestedAnalysis = {
 	findingsOmitted?: number;
 };
 
+/** What a file means to the rest of its set. */
+export type Shared = Known & {
+	/** Keys from other files that opened something here. */
+	opened: string[];
+	/** Whether another key could still change the result. */
+	wantsKeys: boolean;
+};
+
 export type AnalysisRequest =
-	| { kind: 'analyse'; id: number; name: string; bytes: ArrayBuffer; flagTags: string }
+	| {
+			kind: 'analyse';
+			id: number;
+			name: string;
+			bytes: ArrayBuffer;
+			flagTags: string;
+			/** What the other files in a set gave up, to try on this one's locks. */
+			known?: Known;
+	  }
+	/** Makes the worker hold a file already analysed under `id`, so its pixels can be asked for. */
+	| { kind: 'hold'; id: number; bytes: ArrayBuffer }
 	| { kind: 'plane'; id: number; channel: number; bit: number }
 	| {
 			kind: 'extract';
@@ -1076,12 +1095,14 @@ export type AnalysisResponse =
 			nested: NestedAnalysis | null;
 			/** Automatic per-frame and per-difference analysis for GIF files. */
 			gif: GifAnalysis | null;
+			shared: Shared;
 	  }
 	| { id: number; status: 'peel'; input: string; peel: PeelResult; rsa: Report | null }
 	| { id: number; status: 'keyed'; key: string; attempts: KeyAttempt[] }
 	| { id: number; status: 'plane'; channel: number; bit: number; pixels: Uint8Array }
 	| { id: number; status: 'extract'; label: string; bytes: Uint8Array }
 	| { id: number; status: 'patched'; name: string; bytes: Uint8Array }
+	| { id: number; status: 'held' }
 	/** A request for a file the worker no longer holds: `id` is not the analysis that built
 	 *  its cache, so it was not read. */
 	| { id: number; status: 'stale' }

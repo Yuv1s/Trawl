@@ -723,6 +723,12 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
        naming its file. The writeup covers the set. The tool rack stays per file.
      - **IHDR repair** opens the repaired image as a file of its own and keeps the list. It doesn't
        replace the original or join the keys.
+     - **Built 2026-12-22.** `src/lib/worker/batch.ts` runs the set, `src/lib/dropped.ts` reads the drop
+       and `FileList.svelte` shows it. An entry opened from an archive joins the list the way a repaired
+       image does. All 55 repo samples give the same single-file result as before, and the benchmark
+       reads 3 of 37, 0 of 6 and 32 of 32, unchanged. Two reviews changed four things: a file's own keys
+       are all tried before another file's, quick files are read again before slow ones, a request that
+       is lost takes only itself down, and decoding a text leaves the set loaded with a way back to it.
    - **Steps 2 to 4** each get their own design and limits here before code, held to these:
      - **Step 2, checks between files,** also run over the entries of one archive, so a handout ZIP
        gets the same. Two images of one size: their XOR and difference go to the sweeps. Two other

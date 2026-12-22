@@ -2,7 +2,10 @@
 	import { onMount, tick } from 'svelte';
 	import { getScannerToken, getTourChoice, SCANNER_URL, setTourChoice, takeAddress } from '$lib';
 	import { flagTagsParameter, matchesFlagTag, readFlagTags, writeFlagTags } from '$lib/flag-config';
-	import { writeupMarkdown } from '$lib/analysis/writeup';
+	import { setMarkdown, writeupMarkdown } from '$lib/analysis/writeup';
+	import { filesIn, named, type Drop, type Dropped } from '$lib/dropped';
+	import { FILE_LIMIT, FILES_KEPT, readSet } from '$lib/worker/batch';
+	import type { Known } from '$lib/worker/keys';
 	import AnalysisWorker from '$lib/worker/analysis.worker?worker';
 	import { Supervisor } from '$lib/worker/supervisor';
 	import DropSurface from '$lib/components/DropSurface.svelte';
@@ -17,6 +20,7 @@
 	import type { Report } from '$lib/analysis/rsa';
 	import Logo from '$lib/components/Logo.svelte';
 
+	import FileList, { type Row } from '$lib/components/FileList.svelte';
 	import ToolRack from '$lib/components/ToolRack.svelte';
 	import Recovered from '$lib/components/Recovered.svelte';
 	import ChunkList from '$lib/components/ChunkList.svelte';
@@ -44,24 +48,26 @@
 	import JpegView from '$lib/components/JpegView.svelte';
 	import {
 		chiStands,
+		flagsFound,
 		flagsOf,
-		nestedFindings,
 		PLANNED,
 		tools,
 		uniqueByText,
 		WRITTEN_BY_HAND
 	} from '$lib/analysis/tools';
-	import { buildSolvePaths } from '$lib/analysis/solve-path';
+	import { buildSolvePaths, type SolvePath } from '$lib/analysis/solve-path';
 	import {
 		COLOR_TYPES,
 		isHeaderError,
 		isJpegError,
+		type AnalysisRequest,
 		type AnalysisResponse,
 		type KeyAttempt,
-		type PeelResult
+		type PeelResult,
+		type Shared
 	} from '$lib/worker/protocol';
 
-	/** Plane, extract, peel, patch and stale responses update a panel or start something
+	/** Plane, extract, peel, patch, hold and stale responses update a panel or start something
 	 *  else; none of them become the file-analysis state. */
 	type Analysis = Exclude<
 		AnalysisResponse,
@@ -70,13 +76,15 @@
 		| { status: 'peel' }
 		| { status: 'keyed' }
 		| { status: 'patched' }
+		| { status: 'held' }
 		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
 
 	type View =
 		| { phase: 'idle' }
-		| { phase: 'working'; name: string }
+		/** `alone` when what is awaited is no file of the set, so nothing else will end the wait. */
+		| { phase: 'working'; name: string; alone?: true; text?: string }
 		| { phase: 'done'; result: Analysis; bytes: Uint8Array }
 		/** A pasted string, which has no file behind it and no tool rack. */
 		| { phase: 'text'; input: string; peel: PeelResult; rsa: Report | null }
@@ -119,22 +127,80 @@
 		return `${/^[aeiou]/i.test(format) ? 'an' : 'a'} ${format}`;
 	}
 
+	/** One file of those being read together. A lone file is a set of one. */
+	type Member = Dropped & {
+		size: number;
+		/** The run that gave `result`. */
+		id: number;
+		reading: boolean;
+		result: Analysis | null;
+	};
+
+	let members = $state.raw<Member[]>([]);
+	let setNotes = $state.raw<string[]>([]);
+	let shown = $state(0);
+	/** Until the reader picks a file or a tool, the first file with a flag opens itself. */
+	let picked = false;
+
 	let ticket = 0;
-	let loaded = new Uint8Array();
+	/** Which set is being read. Whatever began under another one is dropped. */
+	let setId = 0;
+	/** Which file was asked for last, and when, since showing one waits for its bytes. */
+	let wanted = 0;
+	let choice = 0;
+	/** The id panels ask under, and the id the worker holds a file for. */
+	let shownId = 0;
+	let held = -1;
+	/** The worker has crashed or read something huge, and the next file should get a fresh one. */
+	let worn = false;
+	const HUGE = 32 << 20;
+	/** What is waiting for each analysis in the worker. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing on the page reads it
+	const runs = new Map<number, (result: Analysis | null | 'again') => void>();
+
 	const supervisor = new Supervisor(() => new AnalysisWorker(), {
 		answer: received,
-		lost: (why) =>
-			unanswered(
+		lost: (why, head) => {
+			const detail =
 				why === 'error'
 					? 'The analysis engine could not start. Check your connection, reload the page and try again.'
-					: 'This took more than three minutes, so Trawl stopped. A file can be built to make the analysis run forever.'
-			)
+					: 'This took more than three minutes, so Trawl stopped. A file can be built to make the analysis run forever.';
+			held = -1;
+			if (view.phase === 'working' && view.text !== undefined && head !== shownId) {
+				acceptText(view.text);
+			} else if (head === shownId) unanswered(detail);
+			else unanswered('Trawl was stuck on another file and had to restart. Try this again.');
+			const waiting = [...runs];
+			runs.clear();
+			// Only the first was being read. The worker never got to the others.
+			for (const [id, settle] of waiting) {
+				settle(id === head ? { id, status: 'error', name: '', size: 0, detail } : 'again');
+			}
+		}
 	});
+
+	/** Leaves the set behind, with whatever is still running for it. */
+	function leave() {
+		setId += 1;
+		choice += 1;
+		shownId = ticket += 1;
+		held = -1;
+		supervisor.abandon();
+		for (const settle of runs.values()) settle(null);
+		runs.clear();
+		members = [];
+		setNotes = [];
+		shown = wanted = 0;
+		picked = false;
+		keyed = null;
+		openPlane = null;
+		extracted = null;
+	}
 
 	/** Tells whatever is waiting on the worker that no answer is coming. A finished result stays. */
 	function unanswered(detail: string) {
-		if (view.phase === 'working') showFailure(view.name, detail);
-		else if (openPlane && !openPlane.pixels) openPlane = { ...openPlane, failed: detail };
+		if (view.phase === 'working' && view.alone) showFailure(view.name, detail);
+		if (openPlane && !openPlane.pixels) openPlane = { ...openPlane, failed: detail };
 		if (extracted && 'waiting' in extracted) extracted = { failed: detail };
 		if (keyed && 'waiting' in keyed) keyed = { failed: detail };
 	}
@@ -142,7 +208,7 @@
 	function showFailure(name: string, detail: string) {
 		view = {
 			phase: 'done',
-			result: { id: ticket, status: 'error', name, size: 0, detail },
+			result: { id: shownId, status: 'error', name, size: 0, detail },
 			bytes: new Uint8Array()
 		};
 	}
@@ -196,7 +262,18 @@
 	}
 
 	function received(result: AnalysisResponse) {
-		if (result.id !== ticket) return;
+		const settle = runs.get(result.id);
+		if (settle && (result.status === 'ok' || result.status === 'error')) {
+			runs.delete(result.id);
+			settle(result);
+			return;
+		}
+		if (result.id !== shownId || result.status === 'held' || result.status === 'ok') return;
+
+		if (result.status === 'error') {
+			unanswered(result.detail);
+			return;
+		}
 
 		if (result.status === 'stale') {
 			// The worker was replaced since this file was read, so it no longer holds it.
@@ -210,7 +287,7 @@
 		}
 
 		if (result.status === 'patched') {
-			analyseBytes(result.bytes, result.name);
+			void openBytes(result.bytes, result.name);
 			return;
 		}
 
@@ -236,74 +313,251 @@
 				.replace(/\.{80,}/g, (run) => `${'.'.repeat(24)} [${run.length} unreadable bytes] `);
 
 			extracted = { label: result.label, text };
-			return;
 		}
-
-		view = { phase: 'done', result, bytes: loaded };
-		openPlane = null;
-		extracted = null;
-		if (result.status !== 'ok') return;
-
-		selectedChunk = result.structure?.chunks[0]?.offset ?? -1;
-		activeTool = openingTool(result);
 	}
 
+	/** A set stays loaded, and goes on being read, behind a text decoded among its files. */
 	function acceptText(text: string) {
-		const id = ++ticket;
-		keyed = null;
-		view = { phase: 'working', name: 'pasted text' };
-		supervisor.post({ kind: 'peel', id, text, flagTags: flagTagsString() });
+		const among = members.length > 1;
+		if (among) {
+			picked = true;
+			choice += 1;
+			shownId = ++ticket;
+			keyed = null;
+		} else leave();
+		view = { phase: 'working', name: 'pasted text', alone: true, text };
+		supervisor.post({ kind: 'peel', id: shownId, text, flagTags: flagTagsString() }, among);
 	}
 
 	/** Applies a key the reader already has, which no amount of text would give up. */
 	function requestKey(key: string) {
 		if (view.phase !== 'text') return;
 		keyed = { waiting: true };
-		supervisor.post({
-			kind: 'withKey',
-			id: ticket,
-			text: view.input,
-			key,
-			flagTags: flagTagsString()
-		});
+		supervisor.post(
+			{ kind: 'withKey', id: shownId, text: view.input, key, flagTags: flagTagsString() },
+			members.length > 1
+		);
 	}
 
-	async function accept(file: File) {
-		const id = ++ticket;
-		supervisor.abandon();
-		if (file.size === 0) {
-			showFailure(file.name, 'This file is empty, so there is nothing to analyse.');
+	function update(at: number, change: Partial<Member>) {
+		members = members.map((member, index) => (index === at ? { ...member, ...change } : member));
+	}
+
+	const refused = (name: string, size: number, detail: string): Analysis => ({
+		id: 0,
+		status: 'error',
+		name,
+		size,
+		detail
+	});
+
+	function member({ name, file, why }: Dropped, limit = Infinity): Member {
+		const size = file?.size ?? 0;
+		const reason =
+			why ??
+			(size === 0 ? 'This file is empty, so there is nothing to analyse.' : null) ??
+			(size > limit
+				? `Trawl reads files up to ${limit >> 20} MB when there are several. Drop this one by itself.`
+				: null);
+		const result = reason === null ? null : refused(name, size, reason);
+		return { name, file, size, id: 0, reading: false, result };
+	}
+
+	/** By path, then size, then date, so the order files were dropped in can't change a result. */
+	function inOrder(a: Dropped, b: Dropped): number {
+		if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+		const [x, y] = [a.file, b.file];
+		return (x?.size ?? 0) - (y?.size ?? 0) || (x?.lastModified ?? 0) - (y?.lastModified ?? 0);
+	}
+
+	async function acceptDrop(drop: Promise<Drop>) {
+		leave();
+		const set = setId;
+		view = { phase: 'working', name: 'your files' };
+		const { files, notes } = await drop;
+		if (set === setId) await accept(files, notes);
+	}
+
+	async function accept(files: Dropped[], notes: string[] = []) {
+		leave();
+		const set = setId;
+		if (files.length === 0) {
+			showFailure('', ['There are no files in this folder.', ...notes].join(' '));
 			return;
 		}
 
-		view = { phase: 'working', name: file.name };
-		try {
-			const buffer = await file.arrayBuffer();
-			if (id === ticket) analyseBytes(new Uint8Array(buffer), file.name);
-		} catch {
-			if (id === ticket) {
-				showFailure(file.name, 'The browser could not read this file. Folders cannot be analysed.');
+		const ordered = [...files].sort(inOrder);
+		const all = ordered.map((file) => member(file, files.length > 1 ? FILE_LIMIT : undefined));
+		const readable = [...all.keys()].filter((at) => all[at].result === null);
+		for (const at of readable.splice(FILES_KEPT)) {
+			const { name, size } = all[at];
+			all[at].result = refused(name, size, `Trawl reads ${FILES_KEPT} files at a time.`);
+		}
+		members = all;
+		setNotes = notes;
+		await show(readable[0] ?? 0);
+
+		const untried = await readSet(
+			readable.map((at) => all[at].name),
+			(index, known) => analyse(readable[index], known),
+			() => set !== setId
+		);
+		if (set !== setId) return;
+		const left = [...notes];
+		if (untried.cut) {
+			left.push(
+				'These files hold more possible passwords than Trawl will try, so some were not tried on the other files.'
+			);
+		}
+		if (untried.late) {
+			left.push('Trawl ran out of time to try every password on the other files.');
+		}
+		for (const name of new Set(untried.failed)) {
+			left.push(
+				`Trawl could not finish reading ${name} again with passwords from the other files. What it shows is from the first read.`
+			);
+		}
+		setNotes = left;
+	}
+
+	/** Has the worker read a file, from the start again if it was lost before getting to it. */
+	async function run(file: File, name: string, known?: Known): Promise<Analysis | null> {
+		const set = setId;
+		for (;;) {
+			const bytes = await file.arrayBuffer().catch(() => null);
+			if (set !== setId) return null;
+			if (!bytes) {
+				const why =
+					'The browser could not read this file. If it is a folder, drop what is inside it.';
+				return refused(name, file.size, why);
 			}
+			if (worn && !supervisor.busy) {
+				supervisor.renew();
+				worn = false;
+			}
+			const id = ++ticket;
+			held = id;
+			const result = await new Promise<Analysis | null | 'again'>((settle) => {
+				runs.set(id, settle);
+				supervisor.post(
+					{ kind: 'analyse', id, name, bytes, flagTags: flagTagsString(), known },
+					true
+				);
+			});
+			if (set !== setId) return null;
+			if (result !== 'again') return result;
 		}
 	}
 
-	/**
-	 * The same path a dropped file takes, from bytes already in hand. Remora uses
-	 * it to hand an image it pulled off a site straight to the offline tools, so
-	 * a picture on a target is analysed exactly like one from disk.
-	 */
-	function analyseBytes(bytes: Uint8Array, name: string) {
-		const id = ++ticket;
-		view = { phase: 'working', name };
+	/** Reads one file of the set, and keeps an earlier result if reading it again fails. */
+	async function analyse(at: number, known?: Known): Promise<Shared | null> {
+		const { file, name, size } = members[at];
+		update(at, { reading: true });
+		let result = await run(file!, name, known);
+		if (!result) return null;
+		if (result.status === 'error') result = { ...result, name, size };
 
-		loaded = bytes.slice();
-		supervisor.post({
-			kind: 'analyse',
-			id,
-			name,
-			bytes: loaded.buffer,
-			flagTags: flagTagsString()
-		});
+		const crashed = result.status !== 'ok' || result.crashed.length > 0;
+		worn ||= crashed || size > HUGE;
+		const earlier = members[at].result;
+		// Other files' keys can take the time that found more without them. A flag gone from a read
+		// that got to the end was a wrong one.
+		const worse =
+			earlier?.status === 'ok' &&
+			(result.status !== 'ok' ||
+				result.crashed.length > earlier.crashed.length ||
+				(result.nested?.capped && flagCount({ ...members[at], result }) < flagCount(members[at])));
+		if (worse) {
+			update(at, { reading: false });
+			return null;
+		}
+		update(at, { reading: false, id: result.id, result });
+		const elsewhere = view.phase === 'text' || (view.phase === 'working' && view.alone);
+		const first = !picked && flagCount(members[wanted]) === 0 && flagCount(members[at]) > 0;
+		if (!elsewhere && (at === wanted || first)) await show(at);
+		return result.status === 'ok' ? result.shared : null;
+	}
+
+	/** Puts one file of the set on screen, whatever state it is in. */
+	async function show(at: number) {
+		const { file, name, id, result } = members[at];
+		// Read again with more keys while it was on screen: keep the reader's place.
+		if (
+			at === shown &&
+			at === wanted &&
+			view.phase === 'done' &&
+			view.result.status === 'ok' &&
+			result?.status === 'ok'
+		) {
+			view = { ...view, result };
+			if (!picked) activeTool = openingTool(result);
+			return;
+		}
+
+		wanted = at;
+		const asked = ++choice;
+		const bytes = result?.status === 'ok' ? await file!.arrayBuffer().catch(() => null) : null;
+		if (asked !== choice) return;
+		shown = at;
+		shownId = id || ++ticket;
+		openPlane = null;
+		extracted = null;
+		if (!result) view = { phase: 'working', name };
+		else if (result.status !== 'ok') view = { phase: 'done', result, bytes: new Uint8Array() };
+		else if (!bytes) showFailure(name, 'The browser can no longer read this file.');
+		else {
+			view = { phase: 'done', result, bytes: new Uint8Array(bytes) };
+			selectedChunk = result.structure?.chunks[0]?.offset ?? -1;
+			activeTool = openingTool(result);
+		}
+	}
+
+	function chooseFile(at: number) {
+		picked = true;
+		void show(at);
+	}
+
+	/**
+	 * The same path a dropped file takes, from bytes already in hand: a sample, an image Remora
+	 * pulled off a site, or something out of a file already open, which joins the list if there
+	 * is one.
+	 */
+	async function openBytes(bytes: Uint8Array, name: string) {
+		const opened = { name, file: new File([bytes.slice()], name) };
+		if (members.length < 2) return accept([opened]);
+		const set = setId;
+		for (const [at, { name: other, file, size }] of members.entries()) {
+			if (other !== name || size !== bytes.length || !file) continue;
+			const there = new Uint8Array(await file.arrayBuffer().catch(() => new ArrayBuffer(0)));
+			if (set !== setId) return;
+			if (there.length === size && there.every((byte, i) => byte === bytes[i])) {
+				return chooseFile(at);
+			}
+		}
+		members = [...members, member(opened)];
+		const at = members.length - 1;
+		picked = true;
+		void show(at);
+		if (members[at].result === null) await analyse(at);
+	}
+
+	type Asked<T = AnalysisRequest> = T extends { kind: 'analyse' | 'hold' } ? never : Omit<T, 'id'>;
+
+	/** Asks about the file on screen, which the worker may have to be handed again first. */
+	async function ask(request: Asked) {
+		picked = true;
+		const id = shownId;
+		if (held !== id) {
+			const bytes = await members[shown]?.file?.arrayBuffer().catch(() => null);
+			if (id !== shownId) return;
+			if (!bytes) {
+				unanswered('The browser can no longer read this file.');
+				return;
+			}
+			supervisor.post({ kind: 'hold', id, bytes });
+			held = id;
+		}
+		supervisor.post({ ...request, id } as AnalysisRequest);
 	}
 
 	/** The last part of a URL's path, readable, for naming what it points at. */
@@ -331,9 +585,9 @@
 		}
 
 		const name = fileNameOf(address);
-		const id = ++ticket;
-		supervisor.abandon();
-		view = { phase: 'working', name };
+		leave();
+		const set = setId;
+		view = { phase: 'working', name, alone: true };
 
 		const token = getScannerToken();
 		if (!token) {
@@ -348,15 +602,19 @@
 			const res = await fetch(`${SCANNER_URL}/fetch?url=${encodeURIComponent(address)}`, {
 				headers: { Authorization: `Bearer ${token}` }
 			});
-			if (id !== ticket) return;
+			if (set !== setId) return;
 			if (res.ok) {
 				const cut = res.headers.get('X-Trawl-Truncated') === '1';
-				analyseBytes(new Uint8Array(await res.arrayBuffer()), cut ? `${name} · first 32 MB` : name);
+				const bytes = new Uint8Array(await res.arrayBuffer());
+				if (set === setId) await openBytes(bytes, cut ? `${name} · first 32 MB` : name);
 			} else {
-				showFailure(name, `The scanner could not fetch this image: ${await res.text()}`);
+				const reason = await res.text();
+				if (set === setId) {
+					showFailure(name, `The scanner could not fetch this image: ${reason}`);
+				}
 			}
 		} catch {
-			if (id === ticket) {
+			if (set === setId) {
 				showFailure(name, 'Could not reach the scanner. Check it is still running and try again.');
 			}
 		}
@@ -367,7 +625,8 @@
 		showTourPrompt = false;
 		tourPending = true;
 		const demo = buildPixelDemo();
-		analyseBytes(demo.bytes, demo.name);
+		leave();
+		void openBytes(demo.bytes, demo.name);
 	}
 
 	function skipTour() {
@@ -386,7 +645,10 @@
 	function runSample(file: SampleFile, open: SampleOpen = 'drop') {
 		showDownloadPrompt = false;
 		if (open === 'paste') acceptText(new TextDecoder().decode(file.bytes).trim());
-		else analyseBytes(file.bytes, file.name);
+		else {
+			leave();
+			void openBytes(file.bytes, file.name);
+		}
 	}
 
 	$effect(() => {
@@ -463,6 +725,7 @@
 	/** On a phone the output sits below the whole rack, and without this, picking a
 	 *  tool would look like it did nothing. */
 	async function selectTool(id: string) {
+		picked = true;
 		activeTool = id;
 		if (!window.matchMedia('(max-width: 860px)').matches) return;
 		await tick();
@@ -472,7 +735,7 @@
 
 	function requestPlane(channel: number, bit: number) {
 		openPlane = { channel, bit, pixels: null };
-		supervisor.post({ kind: 'plane', id: ticket, channel, bit });
+		void ask({ kind: 'plane', channel, bit });
 	}
 
 	function repairIhdr() {
@@ -481,11 +744,9 @@
 		if (!repair) return;
 
 		const name = `${view.result.name} · repaired`;
-		view = { phase: 'working', name };
-		// The worker patches the file it holds, and holds it under the analysis's id.
-		supervisor.post({
+		view = { phase: 'working', name, alone: true };
+		void ask({
 			kind: 'patchIhdr',
-			id: ticket,
 			name,
 			width: repair.recoveredWidth,
 			height: repair.recoveredHeight
@@ -494,17 +755,17 @@
 
 	function requestExtract(channels: string, bit: number, msbFirst: boolean, columnMajor: boolean) {
 		extracted = { waiting: true };
-		supervisor.post({ kind: 'extract', id: ticket, channels, bit, msbFirst, columnMajor });
+		void ask({ kind: 'extract', channels, bit, msbFirst, columnMajor });
 	}
 
 	function requestExtractPalette(msbFirst: boolean) {
 		extracted = { waiting: true };
-		supervisor.post({ kind: 'extractPalette', id: ticket, msbFirst });
+		void ask({ kind: 'extractPalette', msbFirst });
 	}
 
 	function requestExtractJpeg(includeDc: boolean, msbFirst: boolean) {
 		extracted = { waiting: true };
-		supervisor.post({ kind: 'extractJpeg', id: ticket, includeDc, msbFirst });
+		void ask({ kind: 'extractJpeg', includeDc, msbFirst });
 	}
 
 	function requestExtractAudio(
@@ -514,23 +775,27 @@
 		msbFirst: boolean
 	) {
 		extracted = { waiting: true };
-		supervisor.post({ kind: 'extractAudio', id: ticket, label, channelIndex, bit, msbFirst });
+		void ask({ kind: 'extractAudio', label, channelIndex, bit, msbFirst });
 	}
 
 	function reset() {
-		// Anything still running belongs to the file being left behind.
-		ticket += 1;
-		supervisor.abandon();
-		keyed = null;
-		openPlane = null;
-		extracted = null;
+		leave();
 		view = { phase: 'idle' };
 	}
 
 	/** Hands the current analysis off as Markdown, to the clipboard or as a file. */
 	async function exportWriteup(action: 'copy' | 'download'): Promise<void> {
-		if (view.phase !== 'done' || view.result.status !== 'ok') return;
-		const markdown = writeupMarkdown(view.result, credibleFlags, sweepFlags);
+		const read = members.flatMap(({ name, result }) => {
+			if (result?.status !== 'ok') return [];
+			const { credible, swept } = finds(result);
+			return [{ name, markdown: writeupMarkdown(result, credible, swept) }];
+		});
+		if (read.length === 0) return;
+		const unread = members.flatMap(({ name, result }) => {
+			if (result?.status === 'ok') return [];
+			return [{ name, why: result?.status === 'error' ? result.detail : 'Not read yet.' }];
+		});
+		const markdown = members.length > 1 ? setMarkdown(read, unread, setNotes) : read[0].markdown;
 
 		if (action === 'copy') {
 			await navigator.clipboard.writeText(markdown);
@@ -539,7 +804,10 @@
 
 		const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }));
 		const link = document.createElement('a');
-		const base = view.result.name.replace(/\.[a-z0-9]+$/i, '') || 'analysis';
+		const base =
+			members.length > 1
+				? `${members.length}-files`
+				: read[0].name.replace(/\.[a-z0-9]+$/i, '') || 'analysis';
 		link.href = url;
 		link.download = `${base}-trawl.md`;
 		link.click();
@@ -548,8 +816,8 @@
 
 	function pick(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (file) accept(file);
+		const { files, notes } = named(input.files ?? []);
+		if (files.length > 0) void accept(files, notes);
 		input.value = '';
 	}
 
@@ -558,17 +826,85 @@
 	function droppedFile(event: DragEvent) {
 		event.preventDefault();
 		if (view.phase === 'idle') return;
-		const file = event.dataTransfer?.files?.[0];
-		if (file) accept(file);
+		if (event.dataTransfer?.types.includes('Files')) void acceptDrop(filesIn(event.dataTransfer));
 	}
 
 	function pastedFile(event: ClipboardEvent) {
 		if (view.phase === 'idle') return;
 		const target = event.target as HTMLElement | null;
 		if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
-		const file = event.clipboardData?.files?.[0];
-		if (file) accept(file);
+		if (event.clipboardData?.files.length) void acceptDrop(filesIn(event.clipboardData));
 	}
+
+	type Finds = ReturnType<typeof flagsFound> & { tags: string[]; paths: SolvePath[] };
+	/** Kept with each result, since a set asks for every file's again whenever one of them changes. */
+	const gathered = new WeakMap<Finished, Finds>();
+
+	function finds(result: Finished): Finds {
+		const kept = gathered.get(result);
+		if (kept?.tags === flagTags) return kept;
+		const paths = buildSolvePaths({ fileName: result.name, ...result });
+		const made = { ...flagsFound(result, flagTags), tags: flagTags, paths };
+		gathered.set(result, made);
+		return made;
+	}
+
+	function flagCount({ result }: Member): number {
+		if (result?.status !== 'ok') return 0;
+		const { credible, swept } = finds(result);
+		return credible.length + swept.length;
+	}
+
+	const rows = $derived(
+		members.map((entry): Row => {
+			const { name, size, result, reading } = entry;
+			const read = result?.status === 'ok';
+			const kind = read ? `${result.survey.format ?? 'unidentified'} · ` : '';
+			return {
+				name,
+				state: reading
+					? result
+						? 'retrying'
+						: 'reading'
+					: !result
+						? 'waiting'
+						: read
+							? 'read'
+							: 'failed',
+				detail: result?.status === 'error' ? result.detail : `${kind}${size.toLocaleString()} B`,
+				flags: flagCount(entry)
+			};
+		})
+	);
+
+	/** Every file's flags together, each once, naming the first file it was in. */
+	const setFlags = $derived(
+		members.length < 2
+			? []
+			: uniqueByText(
+					members.flatMap(({ name, result }) => {
+						if (result?.status !== 'ok') return [];
+						const { credible, swept } = finds(result);
+						return [
+							...credible.map(({ text, region }) => ({ text, origin: `${region} in ${name}` })),
+							...swept.map(({ text, origin }) => ({ text, origin: `${origin} in ${name}` }))
+						];
+					})
+				)
+	);
+	const setPaths = $derived(
+		members.length < 2
+			? []
+			: uniqueByText(
+					members.flatMap(({ name, result }) => {
+						if (result?.status !== 'ok') return [];
+						return finds(result).paths.map(({ text, steps }) => ({
+							text,
+							steps: steps[0] === name ? steps : [name, ...steps]
+						}));
+					})
+				)
+	);
 
 	const finished = $derived(
 		view.phase === 'done' && view.result.status === 'ok' ? view.result : null
@@ -637,9 +973,7 @@
 	const current = $derived(built.find((t) => t.id === activeTool) ?? null);
 
 	const allFlags = $derived(survey ? flagsOf(survey, structure) : []);
-	const credibleFlags = $derived(
-		uniqueByText(allFlags.filter((f) => f.credible && matchesFlagTag(f.text, flagTags)))
-	);
+	const credibleFlags = $derived(finished ? finds(finished).credible : []);
 	/** Shaped like a flag, but with a tag that isn't in the person's formats. */
 	const otherShapes = $derived(
 		uniqueByText(allFlags.filter((f) => f.credible && !matchesFlagTag(f.text, flagTags)))
@@ -653,90 +987,10 @@
 	/** Text chunks to draw, each of which can hold pages of text. */
 	const TEXT_CHUNKS_SHOWN = 100;
 
-	const credibleTexts = $derived(new Set(credibleFlags.map((flag) => flag.text)));
-
-	/** Every sweep find, each carrying the name of the sweep that turned it up. */
-	const sweepFlags = $derived(
-		uniqueByText(
-			[
-				...(sweep?.candidates.flatMap((c) =>
-					c.flags.map((text) => ({ text, origin: 'from the pixel sweep' }))
-				) ?? []),
-				...(audio?.candidates.flatMap((c) =>
-					c.flags.map((text) => ({ text, origin: 'from the audio sweep' }))
-				) ?? []),
-				...(audio?.tones?.flatMap((tone) =>
-					/[A-Za-z0-9_]{3,}\{[^}]{4,}\}/.test(tone.decoded)
-						? [{ text: tone.decoded, origin: `from ${tone.kind} tones` }]
-						: []
-				) ?? []),
-				...(jpeg?.candidates.flatMap((c) =>
-					c.flags.map((text) => ({ text, origin: 'from the JPEG coefficients' }))
-				) ?? []),
-				...(paletteStego?.candidates.flatMap((c) =>
-					c.flags.map((text) => ({ text, origin: 'from the palette indices' }))
-				) ?? []),
-				...(gif?.sources.flatMap((source) => {
-					const origin =
-						source.kind === 'frame'
-							? `GIF frame ${source.from}`
-							: `the difference between GIF frames ${source.to} and ${source.from}`;
-					return source.lsb.candidates.flatMap((c) =>
-						c.flags.map((text) => ({ text, origin: `from ${origin}` }))
-					);
-				}) ?? []),
-				...(aes?.flatMap((s) => s.flags.map((text) => ({ text, origin: 'from AES decryption' }))) ??
-					[]),
-				...(zip?.entries.flatMap((e) =>
-					(e.flags ?? []).map((text) => ({ text, origin: `from ${e.name}, inside the archive` }))
-				) ?? []),
-				...(pdf?.objects.flatMap((o) =>
-					(o.flags ?? []).map((text) => ({
-						text,
-						origin: `from object ${o.number}, inside the PDF stream`
-					}))
-				) ?? []),
-				...(sqlite?.flags ?? []).map((found) => ({
-					text: found.text,
-					origin: found.deleted
-						? `from a deleted row in ${found.table}`
-						: `from a row in ${found.table}`
-				})),
-				...(pcap?.streams.flatMap((s) =>
-					s.flags.map((text) => ({
-						text,
-						origin: `reassembled from the stream ${s.src} → ${s.dst}`
-					}))
-				) ?? []),
-				...nestedFindings(nested?.roots ?? []).map((found) => ({
-					text: found.text,
-					origin: `from ${found.origin}`
-				}))
-			].filter((found) => matchesFlagTag(found.text, flagTags) && !credibleTexts.has(found.text))
-		)
-	);
+	const sweepFlags = $derived(finished ? finds(finished).swept : []);
 
 	/** For each recovered flag, the route it was reached by, shown in the Cod-end. */
-	const solvePaths = $derived(
-		finished
-			? buildSolvePaths({
-					fileName: finished.name,
-					survey,
-					structure,
-					sweep,
-					audio,
-					jpeg: jpegRaw,
-					paletteStego,
-					gif,
-					aes,
-					zip,
-					pdf,
-					sqlite,
-					pcap,
-					nested
-				})
-			: []
-	);
+	const solvePaths = $derived(finished ? finds(finished).paths : []);
 
 	/** Both sweeps feed one view, so a find looks the same wherever it came from. */
 	const pixelRows = $derived(
@@ -864,7 +1118,7 @@
 
 {#if view.phase === 'idle'}
 	<DropSurface
-		onfile={accept}
+		onfiles={acceptDrop}
 		ontext={acceptText}
 		onweb={() => (view = { phase: 'web' })}
 		ontour={startTour}
@@ -879,6 +1133,7 @@
 		rsa={view.rsa}
 		{keyed}
 		onkey={requestKey}
+		onback={members.length > 1 ? () => chooseFile(wanted) : undefined}
 		onreset={reset}
 	/>
 {:else}
@@ -915,40 +1170,28 @@
 				<HeaderControls
 					dataTour="theme-github"
 					onDemos={() => (showDownloadPrompt = true)}
-					onExport={view.phase === 'done' ? exportWriteup : undefined}
+					onExport={members.some(({ result }) => result?.status === 'ok')
+						? exportWriteup
+						: undefined}
 					{flagTags}
 					onFlagTags={updateFlagTags}
 				/>
 			</div>
 		</header>
 
-		{#if view.phase === 'working'}
-			<div class="body">
-				<aside class="rack-pane">
-					<div class="skeleton" aria-hidden="true">
-						{#each RACK_BARS as width, i (i)}<span style="width: {width}%"></span>{/each}
-					</div>
-					<p class="working label">
-						{view.name === 'pasted text' ? 'Reading the text' : 'Reading the file'}
-					</p>
-				</aside>
-				<main class="pane">
-					<div class="skeleton" aria-hidden="true">
-						{#each PANE_BARS as width, i (i)}<span style="width: {width}%"></span>{/each}
-					</div>
-				</main>
-			</div>
-		{:else if view.result.status !== 'ok'}
-			<div class="notice">
-				<h2>Analysis failed</h2>
-				<p>{view.result.detail}</p>
-				<label class="pick">
-					<input type="file" onchange={pick} />
-					<span>Select another file</span>
-				</label>
-				<p class="hint">Dropping or pasting one works too.</p>
-			</div>
-		{:else if survey}
+		{#if members.length > 1 && setFlags.length > 0}
+			<Recovered
+				candidates={[]}
+				sources={{}}
+				fromPixels={setFlags}
+				paths={setPaths}
+				onpeel={acceptText}
+			/>
+		{/if}
+
+		{#if view.phase === 'done' && view.result.status !== 'ok' && members.length < 2}
+			{@render failure(view.result.detail)}
+		{:else}
 			{#if finished?.crashed.length}
 				<p class="crashed" role="status">
 					Trawl's {finished.crashed.join(', ')}
@@ -965,7 +1208,7 @@
 				</ul>
 			{/if}
 
-			{#if credibleFlags.length > 0 || sweepFlags.length > 0}
+			{#if members.length < 2 && (credibleFlags.length > 0 || sweepFlags.length > 0)}
 				<div data-tour="recovered">
 					<Recovered
 						candidates={credibleFlags}
@@ -978,417 +1221,452 @@
 			{/if}
 
 			<div class="body">
-				<aside class="rack-pane" data-tour="rack">
-					<ToolRack {built} planned={PLANNED} active={activeTool} onselect={selectTool} />
+				<aside class="rack-pane" data-tour={survey ? 'rack' : undefined}>
+					{#if members.length > 1}
+						<FileList {rows} notes={setNotes} current={shown} onselect={chooseFile} />
+					{/if}
+					{#if survey}
+						<ToolRack {built} planned={PLANNED} active={activeTool} onselect={selectTool} />
+					{:else if view.phase === 'working'}
+						<div class="skeleton" aria-hidden="true">
+							{#each RACK_BARS as width, i (i)}<span style="width: {width}%"></span>{/each}
+						</div>
+						<p class="working label">
+							{view.name === 'pasted text'
+								? 'Reading the text'
+								: view.name === 'your files'
+									? 'Reading the files'
+									: 'Reading the file'}
+						</p>
+					{/if}
 				</aside>
 
-				<main
-					class="pane"
-					aria-label="Tool output"
-					data-tour="pane"
-					tabindex="-1"
-					bind:this={toolOutput}
-				>
-					{#if current}
-						<div class="pane-head">
-							<h2>{current.name}</h2>
-							<p>{current.measures}</p>
+				{#if view.phase === 'working'}
+					<main class="pane">
+						<div class="skeleton" aria-hidden="true">
+							{#each PANE_BARS as width, i (i)}<span style="width: {width}%"></span>{/each}
 						</div>
-					{/if}
+					</main>
+				{:else if view.result.status !== 'ok'}
+					<main class="pane">{@render failure(view.result.detail)}</main>
+				{:else if survey}
+					<main
+						class="pane"
+						aria-label="Tool output"
+						data-tour="pane"
+						tabindex="-1"
+						bind:this={toolOutput}
+					>
+						{#if current}
+							<div class="pane-head">
+								<h2>{current.name}</h2>
+								<p>{current.measures}</p>
+							</div>
+						{/if}
 
-					{#if current?.status === 'pending' && current.scope === 'png' && !structure}
-						<p class="clear">
-							This tool reads the PNG container, and this file is
-							{described(survey.format, 'not a PNG')}. The byte-level tools ran normally.
-						</p>
-					{:else if current?.status === 'pending' && current.scope === 'pixels'}
-						<p class="clear">
-							{#if pixelError}
-								This tool needs pixels, and this file's could not be decoded: {pixelError}
+						{#if current?.status === 'pending' && current.scope === 'png' && !structure}
+							<p class="clear">
+								This tool reads the PNG container, and this file is
+								{described(survey.format, 'not a PNG')}. The byte-level tools ran normally.
+							</p>
+						{:else if current?.status === 'pending' && current.scope === 'pixels'}
+							<p class="clear">
+								{#if pixelError}
+									This tool needs pixels, and this file's could not be decoded: {pixelError}
+								{:else}
+									This tool needs pixels, and Trawl can't decode {described(
+										survey.format,
+										'this format'
+									)} yet. It decodes PNG, BMP and GIF.
+								{/if}
+							</p>
+						{:else if current?.status === 'pending' && current.scope === 'audio' && !wav}
+							<p class="clear">
+								This tool reads WAV audio, and this file is
+								{described(survey.format, 'not audio')}. The byte-level tools ran normally.
+							</p>
+						{:else if current?.status === 'pending' && current.scope === 'jpeg'}
+							<p class="clear">
+								This tool reads the numbers a JPEG stores after compression, and
+								{jpegError
+									? `this file could not be read: ${jpegError}`
+									: `this file is ${described(survey.format, 'not a JPEG')}`}. The byte-level tools
+								ran normally.
+							</p>
+						{:else if activeTool === 'jsteg'}
+							<SweepView
+								rows={jpegRows}
+								combinations={jpeg?.combinations ?? 0}
+								over="{(jpeg?.blocks ?? 0).toLocaleString()} blocks"
+								blocked="The coefficients could not be read, so no sweep ran."
+								error={jpegError}
+								{extracted}
+								onpeel={acceptText}
+							/>
+						{:else if activeTool === 'jpeg-chi' && jpeg}
+							<ChiTrace
+								chi={jpeg.chi}
+								error={jpegError}
+								blocked="The coefficients could not be read, so the test did not run."
+							/>
+							<CoefficientView {jpeg} />
+						{:else if activeTool === 'spectrogram'}
+							<SpectrogramView {spectrogram} toneFindings={audio?.tones ?? []} error={audioError} />
+						{:else if activeTool === 'audio-lsb'}
+							<SweepView
+								rows={audioRows}
+								combinations={audio?.combinations ?? 0}
+								over="{(audio?.samples ?? 0).toLocaleString()} samples"
+								blocked="The samples could not be read, so no sweep ran."
+								error={audioError}
+								{extracted}
+								onpeel={acceptText}
+							/>
+						{:else if activeTool === 'riff'}
+							<RiffView {wav} />
+						{:else if activeTool === 'archive'}
+							{#if zip}
+								<ZipView archive={zip} {nested} onanalyse={openBytes} onpeel={acceptText} />
 							{:else}
-								This tool needs pixels, and Trawl can't decode {described(
-									survey.format,
-									'this format'
-								)} yet. It decodes PNG, BMP and GIF.
+								<p class="clear">This file is not a ZIP archive, so there is nothing to read.</p>
 							{/if}
-						</p>
-					{:else if current?.status === 'pending' && current.scope === 'audio' && !wav}
-						<p class="clear">
-							This tool reads WAV audio, and this file is
-							{described(survey.format, 'not audio')}. The byte-level tools ran normally.
-						</p>
-					{:else if current?.status === 'pending' && current.scope === 'jpeg'}
-						<p class="clear">
-							This tool reads the numbers a JPEG stores after compression, and
-							{jpegError
-								? `this file could not be read: ${jpegError}`
-								: `this file is ${described(survey.format, 'not a JPEG')}`}. The byte-level tools
-							ran normally.
-						</p>
-					{:else if activeTool === 'jsteg'}
-						<SweepView
-							rows={jpegRows}
-							combinations={jpeg?.combinations ?? 0}
-							over="{(jpeg?.blocks ?? 0).toLocaleString()} blocks"
-							blocked="The coefficients could not be read, so no sweep ran."
-							error={jpegError}
-							{extracted}
-							onpeel={acceptText}
-						/>
-					{:else if activeTool === 'jpeg-chi' && jpeg}
-						<ChiTrace
-							chi={jpeg.chi}
-							error={jpegError}
-							blocked="The coefficients could not be read, so the test did not run."
-						/>
-						<CoefficientView {jpeg} />
-					{:else if activeTool === 'spectrogram'}
-						<SpectrogramView {spectrogram} toneFindings={audio?.tones ?? []} error={audioError} />
-					{:else if activeTool === 'audio-lsb'}
-						<SweepView
-							rows={audioRows}
-							combinations={audio?.combinations ?? 0}
-							over="{(audio?.samples ?? 0).toLocaleString()} samples"
-							blocked="The samples could not be read, so no sweep ran."
-							error={audioError}
-							{extracted}
-							onpeel={acceptText}
-						/>
-					{:else if activeTool === 'riff'}
-						<RiffView {wav} />
-					{:else if activeTool === 'archive'}
-						{#if zip}
-							<ZipView archive={zip} {nested} onanalyse={analyseBytes} onpeel={acceptText} />
-						{:else}
-							<p class="clear">This file is not a ZIP archive, so there is nothing to read.</p>
-						{/if}
-					{:else if activeTool === 'pdf'}
-						{#if pdf}
-							<PdfView doc={pdf} onpeel={acceptText} />
-						{:else}
-							<p class="clear">This file is not a PDF document, so there is nothing to read.</p>
-						{/if}
-					{:else if activeTool === 'sqlite'}
-						{#if sqlite}
-							<SqliteView db={sqlite} />
-						{:else}
-							<p class="clear">This file is not a SQLite database, so there is nothing to read.</p>
-						{/if}
-					{:else if activeTool === 'pcap'}
-						{#if pcap}
-							<PcapView cap={pcap} />
-						{:else}
-							<p class="clear">This file is not a packet capture, so there is nothing to read.</p>
-						{/if}
-					{:else if activeTool === 'hive'}
-						{#if hive}
-							<HiveView {hive} />
-						{:else}
-							<p class="clear">This file is not a registry hive, so there is nothing to read.</p>
-						{/if}
-					{:else if activeTool === 'binary'}
-						{#if binary}
-							<BinaryView {binary} />
-						{:else}
-							<p class="clear">
-								This file is not an ELF or PE binary, so there is nothing to read.
-							</p>
-						{/if}
-					{:else if activeTool === 'gif'}
-						<GifFramesView {gif} {nested} />
-					{:else if activeTool === 'aes'}
-						{#if aes.length === 0}
-							<p class="clear">
-								Nothing here forms a key, an IV and a payload that decrypt to readable text. AES
-								needs all three, and a wrong key produces noise, so a file without its own key shows
-								nothing here. When a file does carry one, the key and IV are usually hex in the
-								metadata, with the payload in base64 nearby.
-							</p>
-						{:else}
-							<ul class="findings">
-								{#each aes as solved, i (solved.keyHex + solved.ivHex + i)}
-									<li>
-										{#each new Set(solved.flags) as flag (flag)}
-											<span class="mono big flagged">{flag}</span>
-										{/each}
-										<div class="aes-meta">
-											<span class="keyword">AES-{solved.bits} · CBC</span>
-											<span
-												><span class="label">key</span>
-												<span class="mono muted">{solved.keyHex}</span></span
-											>
-											<span
-												><span class="label">iv</span>
-												<span class="mono muted">{solved.ivHex}</span></span
-											>
-										</div>
-										<pre class="aes-plain mono">{solved.text}</pre>
-									</li>
-								{/each}
-							</ul>
-							<p class="scale-note">
-								A wrong key makes AES output random bytes, so Trawl only shows a decryption that
-								reads as text. That lets this tool run on every file without reporting noise.
-							</p>
-						{/if}
-					{:else if activeTool === 'magic'}
-						<MagicList
-							hits={survey.magic}
-							size={survey.size}
-							bytes={view.bytes}
-							{nested}
-							omitted={survey.magicOmitted}
-							onanalyse={analyseBytes}
-						/>
-					{:else if activeTool === 'exif'}
-						<ExifView entries={survey.exif} />
-					{:else if activeTool === 'jpeg'}
-						<JpegView
-							segments={survey.jpegSegments}
-							comments={survey.jpegComments}
-							trailing={survey.jpegTrailing}
-						/>
-					{:else if activeTool === 'entropy'}
-						<EntropyTrace
-							values={survey.entropy.values}
-							window={survey.entropy.window}
-							size={survey.size}
-							marker={structure?.trailing?.offset ?? null}
-						/>
-					{:else if activeTool === 'chi'}
-						<ChiTrace {chi} error={pixelError} disputed={!!chi?.detected && !chiStands(chi, rs)} />
-					{:else if activeTool === 'rs'}
-						<RsView {rs} {chi} error={pixelError} />
-					{:else if activeTool === 'planes'}
-						<PlaneWall
-							{wall}
-							error={pixelError}
-							width={dimensions.width}
-							height={dimensions.height}
-							open={openPlane}
-							onopen={requestPlane}
-							onclose={() => (openPlane = null)}
-						/>
-					{:else if activeTool === 'lsb'}
-						<SweepView
-							rows={pixelRows}
-							combinations={sweep?.combinations ?? 0}
-							over="{(sweep?.pixels ?? 0).toLocaleString()} pixels"
-							blocked="Pixels could not be decoded, so no sweep ran."
-							error={pixelError}
-							{extracted}
-							onpeel={acceptText}
-						/>
-						{#if sweep?.candidates.length && chi && !chi.detected}
-							<p class="scale-note">
-								Chi-square and RS stayed quiet on this file, which is what you would expect. They
-								estimate what fraction of the image carries a payload, and a short message takes up
-								very little of it. Below roughly 5% of the low bits they have nothing to measure, so
-								the sweep finds small payloads and those two size large ones.
-							</p>
-						{/if}
-					{:else if activeTool === 'crc' && structure}
-						{@const mismatched = structure.chunks.filter((c) => !c.crcOk)}
-						{#if mismatched.length > 0}
-							<ul class="findings mismatches">
-								{#each mismatched as bad (bad.offset)}
-									<li>
-										<span class="mono flagged">{bad.kind}</span>
-										<span class="mono muted">
-											at 0x{bad.offset.toString(16)} does not match its stored checksum
-										</span>
-									</li>
-								{/each}
-							</ul>
-						{/if}
-						{#if structure.ihdrRepair}
-							{@const repair = structure.ihdrRepair}
-							<div class="repair-callout">
-								<div>
-									<span class="label">Recoverable IHDR edit</span>
-									<h3>
-										{repair.field === 'width'
-											? `${repair.declaredWidth} → ${repair.recoveredWidth}px wide`
-											: `${repair.declaredHeight} → ${repair.recoveredHeight}px high`}
-									</h3>
-									<p>
-										The stored IHDR checksum matches those dimensions exactly. Apply them and run
-										every tool again.
-									</p>
-								</div>
-								<button type="button" onclick={repairIhdr}>Repair and re-analyse</button>
-							</div>
-						{:else if mismatched.length === 0}
-							<p class="clear">Every PNG chunk matches its stored checksum.</p>
-						{/if}
-					{:else if activeTool === 'flags'}
-						{#if credibleFlags.length === 0 && otherShapes.length === 0}
-							<p class="clear">
-								No <code>tag&lbrace;payload&rbrace;</code> shape outside the compressed streams. This
-								tool reads the file as it sits on disk, so it can't see a payload written into pixel low
-								bits. The LSB sweep reads those.
-							</p>
-						{:else}
-							<ul class="findings">
-								{#each credibleFlags.slice(0, FLAGS_SHOWN) as found, i (found.text)}
-									{@const window = contextAround(found.offset, found.text.length)}
-									<li>
-										<span class="mono big flagged">{found.text}</span>
-										<span class="mono muted">
-											0x{found.offset.toString(16)}
-											{#if flagSources[found.offset]}· {flagSources[found.offset]}{/if}
-										</span>
-										{#if i < CONTEXTS_SHOWN}
-											<div class="context">
-												<span class="label">Surrounding bytes</span>
-												<HexView bytes={window.bytes} baseOffset={window.start} limit={256} />
+						{:else if activeTool === 'pdf'}
+							{#if pdf}
+								<PdfView doc={pdf} onpeel={acceptText} />
+							{:else}
+								<p class="clear">This file is not a PDF document, so there is nothing to read.</p>
+							{/if}
+						{:else if activeTool === 'sqlite'}
+							{#if sqlite}
+								<SqliteView db={sqlite} />
+							{:else}
+								<p class="clear">
+									This file is not a SQLite database, so there is nothing to read.
+								</p>
+							{/if}
+						{:else if activeTool === 'pcap'}
+							{#if pcap}
+								<PcapView cap={pcap} />
+							{:else}
+								<p class="clear">This file is not a packet capture, so there is nothing to read.</p>
+							{/if}
+						{:else if activeTool === 'hive'}
+							{#if hive}
+								<HiveView {hive} />
+							{:else}
+								<p class="clear">This file is not a registry hive, so there is nothing to read.</p>
+							{/if}
+						{:else if activeTool === 'binary'}
+							{#if binary}
+								<BinaryView {binary} />
+							{:else}
+								<p class="clear">
+									This file is not an ELF or PE binary, so there is nothing to read.
+								</p>
+							{/if}
+						{:else if activeTool === 'gif'}
+							<GifFramesView {gif} {nested} />
+						{:else if activeTool === 'aes'}
+							{#if aes.length === 0}
+								<p class="clear">
+									Nothing here forms a key, an IV and a payload that decrypt to readable text. AES
+									needs all three, and a wrong key produces noise, so a file without its own key
+									shows nothing here. When a file does carry one, the key and IV are usually hex in
+									the metadata, with the payload in base64 nearby.
+								</p>
+							{:else}
+								<ul class="findings">
+									{#each aes as solved, i (solved.keyHex + solved.ivHex + i)}
+										<li>
+											{#each new Set(solved.flags) as flag (flag)}
+												<span class="mono big flagged">{flag}</span>
+											{/each}
+											<div class="aes-meta">
+												<span class="keyword">AES-{solved.bits} · CBC</span>
+												<span
+													><span class="label">key</span>
+													<span class="mono muted">{solved.keyHex}</span></span
+												>
+												<span
+													><span class="label">iv</span>
+													<span class="mono muted">{solved.ivHex}</span></span
+												>
 											</div>
-										{/if}
-									</li>
-								{/each}
-							</ul>
-						{/if}
-
-						{#if credibleFlags.length > FLAGS_SHOWN}
-							<p class="scale-note">
-								Showing the first {FLAGS_SHOWN} of {credibleFlags.length.toLocaleString()}. The
-								writeup lists them all.
-							</p>
-						{/if}
-
-						{#if otherShapes.length > 0}
-							<details class="suppressed" open={credibleFlags.length === 0}>
-								<summary class="label">{otherShapes.length} in other formats</summary>
-								<p class="clear">
-									These look like flags, but their tags don't end in any of your flag formats, so
-									they stay out of the Cod-end. Add the tag under Flag formats if one is yours.
-								</p>
-								<ul class="quiet mono">
-									{#each otherShapes.slice(0, FLAGS_SHOWN) as found (found.text)}
-										<li>
-											<span>{found.text}</span>
-											<span class="muted">0x{found.offset.toString(16)} · {found.region}</span>
+											<pre class="aes-plain mono">{solved.text}</pre>
 										</li>
 									{/each}
 								</ul>
-							</details>
-						{/if}
-
-						{#if suppressedFlags.length > 0}
-							<details class="suppressed">
-								<summary class="label">
-									{suppressedFlags.length} suppressed
-								</summary>
-								<p class="clear">
-									These match the flag shape but sit inside a deflate stream, where compressed bytes
-									are close to random and the shape turns up by chance, so Trawl doesn't count them
-									as finds.
-								</p>
-								<ul class="quiet mono">
-									{#each suppressedFlags.slice(0, FLAGS_SHOWN) as found, i (i)}
-										<li>
-											<span>{found.text}</span>
-											<span class="muted">0x{found.offset.toString(16)} · {found.region}</span>
-										</li>
-									{/each}
-								</ul>
-							</details>
-						{/if}
-
-						<FollowedList roots={nested?.roots ?? []} />
-					{:else if activeTool === 'trailing' && structure}
-						{#if structure.trailing}
-							<p class="lead">
-								{structure.trailing.length.toLocaleString()} bytes sit past IEND, starting at
-								<span class="mono">0x{structure.trailing.offset.toString(16)}</span>. A PNG ends at
-								IEND, so these bytes didn't get there by accident.
-							</p>
-							<HexView bytes={trailingBytes} baseOffset={structure.trailing.offset} />
-						{:else}
-							<p class="clear">
-								{structure.chunks.some((c) => c.kind === 'IEND')
-									? 'The file ends at IEND. Nothing is appended.'
-									: 'The file has no IEND chunk, so it is cut short or a chunk length is wrong.'}
-							</p>
-						{/if}
-					{:else if activeTool === 'text' && structure}
-						{#if structure.text.length === 0}
-							<p class="clear">No tEXt, zTXt or iTXt chunks.</p>
-						{:else}
-							<ul class="findings">
-								{#each structure.text.slice(0, TEXT_CHUNKS_SHOWN) as text, i (i)}
-									<li>
-										<span class="keyword mono">{text.kind} · {text.keyword || 'no keyword'}</span>
-										{#if text.compressed}
-											<span class="muted">
-												Compressed, and not read{text.error ? `: ${text.error}` : '.'}
-											</span>
-										{:else}
-											<span class="mono big">{text.text}</span>
-											{#if text.error}
-												<span class="muted">Read as far as it goes: {text.error}</span>
-											{/if}
-										{/if}
-									</li>
-								{/each}
-							</ul>
-							{#if (structure.textCount ?? structure.text.length) > TEXT_CHUNKS_SHOWN}
 								<p class="scale-note">
-									Showing the first {TEXT_CHUNKS_SHOWN} of {(
-										structure.textCount ?? structure.text.length
-									).toLocaleString()} text chunks.
+									A wrong key makes AES output random bytes, so Trawl only shows a decryption that
+									reads as text. That lets this tool run on every file without reporting noise.
 								</p>
 							{/if}
+						{:else if activeTool === 'magic'}
+							<MagicList
+								hits={survey.magic}
+								size={survey.size}
+								bytes={view.bytes}
+								{nested}
+								omitted={survey.magicOmitted}
+								onanalyse={openBytes}
+							/>
+						{:else if activeTool === 'exif'}
+							<ExifView entries={survey.exif} />
+						{:else if activeTool === 'jpeg'}
+							<JpegView
+								segments={survey.jpegSegments}
+								comments={survey.jpegComments}
+								trailing={survey.jpegTrailing}
+							/>
+						{:else if activeTool === 'entropy'}
+							<EntropyTrace
+								values={survey.entropy.values}
+								window={survey.entropy.window}
+								size={survey.size}
+								marker={structure?.trailing?.offset ?? null}
+							/>
+						{:else if activeTool === 'chi'}
+							<ChiTrace
+								{chi}
+								error={pixelError}
+								disputed={!!chi?.detected && !chiStands(chi, rs)}
+							/>
+						{:else if activeTool === 'rs'}
+							<RsView {rs} {chi} error={pixelError} />
+						{:else if activeTool === 'planes'}
+							<PlaneWall
+								{wall}
+								error={pixelError}
+								width={dimensions.width}
+								height={dimensions.height}
+								open={openPlane}
+								onopen={requestPlane}
+								onclose={() => (openPlane = null)}
+							/>
+						{:else if activeTool === 'lsb'}
+							<SweepView
+								rows={pixelRows}
+								combinations={sweep?.combinations ?? 0}
+								over="{(sweep?.pixels ?? 0).toLocaleString()} pixels"
+								blocked="Pixels could not be decoded, so no sweep ran."
+								error={pixelError}
+								{extracted}
+								onpeel={acceptText}
+							/>
+							{#if sweep?.candidates.length && chi && !chi.detected}
+								<p class="scale-note">
+									Chi-square and RS stayed quiet on this file, which is what you would expect. They
+									estimate what fraction of the image carries a payload, and a short message takes
+									up very little of it. Below roughly 5% of the low bits they have nothing to
+									measure, so the sweep finds small payloads and those two size large ones.
+								</p>
+							{/if}
+						{:else if activeTool === 'crc' && structure}
+							{@const mismatched = structure.chunks.filter((c) => !c.crcOk)}
+							{#if mismatched.length > 0}
+								<ul class="findings mismatches">
+									{#each mismatched as bad (bad.offset)}
+										<li>
+											<span class="mono flagged">{bad.kind}</span>
+											<span class="mono muted">
+												at 0x{bad.offset.toString(16)} does not match its stored checksum
+											</span>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+							{#if structure.ihdrRepair}
+								{@const repair = structure.ihdrRepair}
+								<div class="repair-callout">
+									<div>
+										<span class="label">Recoverable IHDR edit</span>
+										<h3>
+											{repair.field === 'width'
+												? `${repair.declaredWidth} → ${repair.recoveredWidth}px wide`
+												: `${repair.declaredHeight} → ${repair.recoveredHeight}px high`}
+										</h3>
+										<p>
+											The stored IHDR checksum matches those dimensions exactly. Apply them and run
+											every tool again.
+										</p>
+									</div>
+									<button type="button" onclick={repairIhdr}>Repair and re-analyse</button>
+								</div>
+							{:else if mismatched.length === 0}
+								<p class="clear">Every PNG chunk matches its stored checksum.</p>
+							{/if}
+						{:else if activeTool === 'flags'}
+							{#if credibleFlags.length === 0 && otherShapes.length === 0}
+								<p class="clear">
+									No <code>tag&lbrace;payload&rbrace;</code> shape outside the compressed streams. This
+									tool reads the file as it sits on disk, so it can't see a payload written into pixel
+									low bits. The LSB sweep reads those.
+								</p>
+							{:else}
+								<ul class="findings">
+									{#each credibleFlags.slice(0, FLAGS_SHOWN) as found, i (found.text)}
+										{@const window = contextAround(found.offset, found.text.length)}
+										<li>
+											<span class="mono big flagged">{found.text}</span>
+											<span class="mono muted">
+												0x{found.offset.toString(16)}
+												{#if flagSources[found.offset]}· {flagSources[found.offset]}{/if}
+											</span>
+											{#if i < CONTEXTS_SHOWN}
+												<div class="context">
+													<span class="label">Surrounding bytes</span>
+													<HexView bytes={window.bytes} baseOffset={window.start} limit={256} />
+												</div>
+											{/if}
+										</li>
+									{/each}
+								</ul>
+							{/if}
+
+							{#if credibleFlags.length > FLAGS_SHOWN}
+								<p class="scale-note">
+									Showing the first {FLAGS_SHOWN} of {credibleFlags.length.toLocaleString()}. The
+									writeup lists them all.
+								</p>
+							{/if}
+
+							{#if otherShapes.length > 0}
+								<details class="suppressed" open={credibleFlags.length === 0}>
+									<summary class="label">{otherShapes.length} in other formats</summary>
+									<p class="clear">
+										These look like flags, but their tags don't end in any of your flag formats, so
+										they stay out of the Cod-end. Add the tag under Flag formats if one is yours.
+									</p>
+									<ul class="quiet mono">
+										{#each otherShapes.slice(0, FLAGS_SHOWN) as found (found.text)}
+											<li>
+												<span>{found.text}</span>
+												<span class="muted">0x{found.offset.toString(16)} · {found.region}</span>
+											</li>
+										{/each}
+									</ul>
+								</details>
+							{/if}
+
+							{#if suppressedFlags.length > 0}
+								<details class="suppressed">
+									<summary class="label">
+										{suppressedFlags.length} suppressed
+									</summary>
+									<p class="clear">
+										These match the flag shape but sit inside a deflate stream, where compressed
+										bytes are close to random and the shape turns up by chance, so Trawl doesn't
+										count them as finds.
+									</p>
+									<ul class="quiet mono">
+										{#each suppressedFlags.slice(0, FLAGS_SHOWN) as found, i (i)}
+											<li>
+												<span>{found.text}</span>
+												<span class="muted">0x{found.offset.toString(16)} · {found.region}</span>
+											</li>
+										{/each}
+									</ul>
+								</details>
+							{/if}
+
+							<FollowedList roots={nested?.roots ?? []} />
+						{:else if activeTool === 'trailing' && structure}
+							{#if structure.trailing}
+								<p class="lead">
+									{structure.trailing.length.toLocaleString()} bytes sit past IEND, starting at
+									<span class="mono">0x{structure.trailing.offset.toString(16)}</span>. A PNG ends
+									at IEND, so these bytes didn't get there by accident.
+								</p>
+								<HexView bytes={trailingBytes} baseOffset={structure.trailing.offset} />
+							{:else}
+								<p class="clear">
+									{structure.chunks.some((c) => c.kind === 'IEND')
+										? 'The file ends at IEND. Nothing is appended.'
+										: 'The file has no IEND chunk, so it is cut short or a chunk length is wrong.'}
+								</p>
+							{/if}
+						{:else if activeTool === 'text' && structure}
+							{#if structure.text.length === 0}
+								<p class="clear">No tEXt, zTXt or iTXt chunks.</p>
+							{:else}
+								<ul class="findings">
+									{#each structure.text.slice(0, TEXT_CHUNKS_SHOWN) as text, i (i)}
+										<li>
+											<span class="keyword mono">{text.kind} · {text.keyword || 'no keyword'}</span>
+											{#if text.compressed}
+												<span class="muted">
+													Compressed, and not read{text.error ? `: ${text.error}` : '.'}
+												</span>
+											{:else}
+												<span class="mono big">{text.text}</span>
+												{#if text.error}
+													<span class="muted">Read as far as it goes: {text.error}</span>
+												{/if}
+											{/if}
+										</li>
+									{/each}
+								</ul>
+								{#if (structure.textCount ?? structure.text.length) > TEXT_CHUNKS_SHOWN}
+									<p class="scale-note">
+										Showing the first {TEXT_CHUNKS_SHOWN} of {(
+											structure.textCount ?? structure.text.length
+										).toLocaleString()} text chunks.
+									</p>
+								{/if}
+							{/if}
+						{:else if activeTool === 'palette' && structure}
+							<PaletteView palette={structure.palette} stego={paletteStego} />
+							{#if paletteStego && paletteStego.groups.length > 0}
+								<div class="palette-read">
+									<SweepView
+										rows={paletteRows}
+										combinations={paletteStego.combinations}
+										over="{paletteStego.capacityBits.toLocaleString()} carried bits"
+										blocked="The pixel data could not be read, so the indices were not swept."
+										error={pixelError}
+										{extracted}
+										onpeel={acceptText}
+									/>
+								</div>
+							{/if}
+						{:else if activeTool === 'strings'}
+							<StringsView
+								total={survey.strings.total}
+								sample={survey.strings.sample}
+								onpeel={acceptText}
+							/>
+						{:else if activeTool === 'pixels'}
+							<p class="lead">
+								Trawl decodes pixels itself because reading them back from a browser canvas
+								premultiplies alpha and destroys bit 0.{summary ? ` This file is ${summary}.` : ''}
+							</p>
+							<p class="clear">
+								{sweep
+									? 'The LSB sweep, the bit-plane wall, chi-square and RS analysis all read these pixels.'
+									: `Decoding failed on this file, so no pixel tool can run. ${pixelError ?? ''}`}
+							</p>
+						{:else if structure}
+							<ChunkList
+								chunks={structure.chunks}
+								total={structure.chunkCount}
+								selected={selectedChunk}
+								onselect={(offset) => {
+									picked = true;
+									selectedChunk = offset;
+								}}
+							/>
+							{#if chunk}
+								<div class="hex-head">
+									<span class="mono">{chunk.kind}</span>
+									<span class="mono muted">
+										0x{chunk.offset.toString(16)} · {chunk.length.toLocaleString()} bytes
+									</span>
+								</div>
+								<HexView bytes={chunkBytes} baseOffset={chunk.dataOffset} />
+							{/if}
 						{/if}
-					{:else if activeTool === 'palette' && structure}
-						<PaletteView palette={structure.palette} stego={paletteStego} />
-						{#if paletteStego && paletteStego.groups.length > 0}
-							<div class="palette-read">
-								<SweepView
-									rows={paletteRows}
-									combinations={paletteStego.combinations}
-									over="{paletteStego.capacityBits.toLocaleString()} carried bits"
-									blocked="The pixel data could not be read, so the indices were not swept."
-									error={pixelError}
-									{extracted}
-									onpeel={acceptText}
-								/>
-							</div>
-						{/if}
-					{:else if activeTool === 'strings'}
-						<StringsView
-							total={survey.strings.total}
-							sample={survey.strings.sample}
-							onpeel={acceptText}
-						/>
-					{:else if activeTool === 'pixels'}
-						<p class="lead">
-							Trawl decodes pixels itself because reading them back from a browser canvas
-							premultiplies alpha and destroys bit 0.{summary ? ` This file is ${summary}.` : ''}
-						</p>
-						<p class="clear">
-							{sweep
-								? 'The LSB sweep, the bit-plane wall, chi-square and RS analysis all read these pixels.'
-								: `Decoding failed on this file, so no pixel tool can run. ${pixelError ?? ''}`}
-						</p>
-					{:else if structure}
-						<ChunkList
-							chunks={structure.chunks}
-							total={structure.chunkCount}
-							selected={selectedChunk}
-							onselect={(offset) => (selectedChunk = offset)}
-						/>
-						{#if chunk}
-							<div class="hex-head">
-								<span class="mono">{chunk.kind}</span>
-								<span class="mono muted">
-									0x{chunk.offset.toString(16)} · {chunk.length.toLocaleString()} bytes
-								</span>
-							</div>
-							<HexView bytes={chunkBytes} baseOffset={chunk.dataOffset} />
-						{/if}
-					{/if}
-				</main>
+					</main>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -1405,6 +1683,18 @@
 {#if showDownloadPrompt}
 	<DownloadPrompt onclose={() => (showDownloadPrompt = false)} onrun={runSample} />
 {/if}
+
+{#snippet failure(detail: string)}
+	<div class="notice">
+		<h2>Analysis failed</h2>
+		<p>{detail}</p>
+		<label class="pick">
+			<input type="file" multiple onchange={pick} />
+			<span>Select other files</span>
+		</label>
+		<p class="hint">Dropping or pasting works too.</p>
+	</div>
+{/snippet}
 
 <style>
 	.shell {

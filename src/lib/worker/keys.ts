@@ -6,7 +6,14 @@ export type Key = {
 	sure: boolean;
 	/** Set once it has opened something, which fixes where it is said to come from. */
 	used?: boolean;
+	/** Written in another file of the set, and not in this one. */
+	foreign?: boolean;
+	/** `sure` only because another file labels it, which this file can't pass on as its own. */
+	lent?: boolean;
 };
+
+/** What one file hands to the others. */
+export type Known = { keys: Key[]; ivs: string[] };
 
 const LONGEST = 64;
 /** Places for keys written beside a word like "password", and as many again for the rest, so
@@ -15,6 +22,10 @@ export const KEYS_KEPT = 512;
 /** More keys than this under a letter cipher and one of them makes a tag by chance. */
 const SURE_KEPT = 64;
 const IVS_KEPT = 8;
+/** Places beside a file's own for what the other files in its set gave up. */
+export const FOREIGN_KEPT = 512;
+const FOREIGN_SURE = 32;
+export const FOREIGN_IVS = 4;
 
 const LABEL = /(?<![a-z])(?:pass(?:word|phrase|code|wd)?|pwd|key|secret|pin)s?(?![a-z])/i;
 const IV_LABEL = /(?<![a-z])(?:iv|nonce)(?![a-z])/i;
@@ -37,7 +48,29 @@ export class KeyPool {
 	overflowed = false;
 	private readonly seen = new Map<string, Key>();
 	private labelled = 0;
+	private sures = 0;
 	private rest = 0;
+
+	/** Takes in what other files gave up, beside this file's own keys and never in their place. */
+	seed({ keys, ivs }: Known): void {
+		let sure = 0;
+		for (const { text, origin, sure: labelled } of keys.slice(0, FOREIGN_KEPT)) {
+			const proves = labelled && sure < FOREIGN_SURE && this.sures < SURE_KEPT;
+			const known = this.seen.get(text);
+			if (proves && !known?.sure) {
+				sure += 1;
+				this.sures += 1;
+				if (known) known.sure = known.lent = true;
+			}
+			if (known) continue;
+			const added = { text, origin, sure: proves, foreign: true };
+			this.seen.set(text, added);
+			this.keys.push(added);
+		}
+		for (const iv of ivs.slice(0, FOREIGN_IVS)) {
+			if (this.ivs.length < IVS_KEPT && !this.ivs.includes(iv)) this.ivs.push(iv);
+		}
+	}
 
 	/** Reads a text for keys, line by line. `name` can label it, as `EXIF Password` does. */
 	read(text: string, origin: string, name = origin): void {
@@ -90,9 +123,15 @@ export class KeyPool {
 			const known = this.seen.get(key);
 			if (known) {
 				// A file is read before what is inside it, so the later place is the closer one.
-				if (!known.used) known.origin = origin;
-				if (labelled && !known.sure && this.labelled < SURE_KEPT) {
+				if (!known.used) {
+					known.origin = origin;
+					if (known.foreign && known.sure) known.lent = true;
+					known.foreign = undefined;
+				}
+				if (labelled) known.lent = undefined;
+				if (labelled && !known.sure && this.sures < SURE_KEPT) {
 					this.labelled += 1;
+					this.sures += 1;
 					known.sure = true;
 				}
 				continue;
@@ -103,7 +142,9 @@ export class KeyPool {
 			}
 			if (labelled) this.labelled += 1;
 			else this.rest += 1;
-			const added = { text: key, origin, sure: labelled && this.labelled <= SURE_KEPT };
+			const sure = labelled && this.sures < SURE_KEPT;
+			if (sure) this.sures += 1;
+			const added = { text: key, origin, sure };
 			this.seen.set(key, added);
 			this.keys.push(added);
 		}

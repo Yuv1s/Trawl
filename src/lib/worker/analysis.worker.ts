@@ -67,7 +67,7 @@ import type {
 } from './protocol';
 import { attack, looksLikeRsa, parse } from '$lib/analysis/rsa';
 import { isJpegError, isWavError } from './protocol';
-import { KEYS_KEPT, KeyPool, type Key } from './keys';
+import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
 const ready = init();
@@ -588,6 +588,12 @@ function cut(text: string, length: number): string {
 	return text.length > length ? `${text.slice(0, length - 1)}…` : text;
 }
 
+/** Cut in the middle, for a key from another file, whose name is at the end. */
+function shorten(text: string, length: number): string {
+	const start = length >> 2;
+	return text.length > length ? `${text.slice(0, start)}…${text.slice(start + 1 - length)}` : text;
+}
+
 function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -756,6 +762,8 @@ class Walk {
 	readonly pool = new KeyPool();
 	/** Keys that opened an entry, tried on the others first: an archive tends to share one. */
 	private readonly proven: Key[] = [];
+	/** Keys from other files that opened something in this one. */
+	readonly opened = new Set<string>();
 	private readonly locks: Lock[] = [];
 	private ciphers = 0;
 	private entryLocks = 0;
@@ -789,8 +797,15 @@ class Walk {
 		return `n${(this.ids += 1)}`;
 	}
 
-	async run(): Promise<void> {
+	async run(known?: Known): Promise<void> {
 		let head = 0;
+		// Only once every locked entry has had the file's own keys, which have to come first.
+		const seeded = () => {
+			if (!known) return false;
+			this.pool.seed(known);
+			known = undefined;
+			return true;
+		};
 		// What a key opens can queue more, and hold the key to something else.
 		do {
 			for (; head < this.queue.length; head += 1) {
@@ -800,23 +815,34 @@ class Walk {
 				else await this.probe(item).catch((error: unknown) => this.failed(item, error));
 				if (head % UNLOCK_EVERY === UNLOCK_EVERY - 1) await this.unlock(true, UNLOCK_TIME);
 			}
-		} while ((await this.unlock(true)) || (await this.unlock(false)) || (await this.unlock(true)));
+		} while (
+			(await this.unlock(true)) ||
+			seeded() ||
+			(await this.unlock(false)) ||
+			(await this.unlock(true))
+		);
 		for (const { item, entry, tried } of this.locks) {
 			if (entry) this.stayShut(item, entry, this.stillShut(tried));
 		}
 	}
 
+	/** Whether a key found somewhere else could still change what this file gives. */
+	get wantsKeys(): boolean {
+		return this.ciphers > 0 || this.locks.length > 0;
+	}
+
 	private stillShut(tried: number): string {
+		const where = this.pool.keys.some((key) => key.foreign) ? 'these files' : 'this file';
 		if (RECURSION_AGGREGATE_LIMIT - this.expandedBytes < UNLOCK_ROOM)
 			return 'encrypted, and the recursion budget is exhausted';
 		const { length } = this.pool.keys;
 		if (length === 0) return 'encrypted, and Trawl found no password in this file';
 		const keys = `${length.toLocaleString()} possible ${length === 1 ? 'password' : 'passwords'}`;
 		if (tried < length)
-			return `encrypted, and time ran out after ${tried.toLocaleString()} of ${keys} in this file`;
+			return `encrypted, and time ran out after ${tried.toLocaleString()} of ${keys} in ${where}`;
 		return length === 1
-			? 'encrypted, and the one possible password in this file did not open it'
-			: `encrypted, and none of ${keys} in this file opened it`;
+			? `encrypted, and the one possible password in ${where} did not open it`
+			: `encrypted, and none of ${keys} in ${where} opened it`;
 	}
 
 	private stayShut(item: NodeItem, entry: ZipEntry, reason: string): void {
@@ -886,9 +912,13 @@ class Walk {
 	/** Hangs what a key opened where the lock was. */
 	private async read({ item, entry }: Lock, found: Unlocked): Promise<void> {
 		const { key, how, bytes, damage } = found;
+		if (key?.foreign || key?.lent) this.opened.add(key.text);
 		// The page splits a path on ' / ', so a name can't hold one.
 		const source = key
-			? `"${key.text}" from ${cut(key.origin, 48)}`.replaceAll(' / ', '\u00a0/ ')
+			? `"${key.text}" from ${key.foreign ? shorten(key.origin, 48) : cut(key.origin, 48)}`.replaceAll(
+					' / ',
+					'\u00a0/ '
+				)
 			: '';
 		if (entry && key) {
 			if (!this.proven.includes(key)) this.proven.push(key);
@@ -989,7 +1019,7 @@ class Walk {
 			},
 			// A message is judged against every key at once, since a near miss can look right alone.
 			// Past this length `key_trial` looks only for files, which prove themselves.
-			batch: bytes.length <= MESSAGE_LIMIT ? 2 * KEYS_KEPT : 32,
+			batch: bytes.length <= MESSAGE_LIMIT ? Infinity : 32,
 			tried: 0,
 			provenTried: 0,
 			attempted: false,
@@ -2241,7 +2271,8 @@ async function analyseRoot(
 	id: number,
 	name: string,
 	bytes: Uint8Array,
-	flagTags: string
+	flagTags: string,
+	known?: Known
 ): Promise<AnalysisResponse> {
 	await ready;
 
@@ -2452,7 +2483,7 @@ async function analyseRoot(
 			...heldLeads(bytes, pdf, sqlite, pcap)
 		]);
 		walk.follow(top, '', bytes, { survey, structure, zip, pdf, sqlite, streams }, true);
-		await walk.run();
+		await walk.run(known);
 	} catch {
 		crashed.push('nested file');
 	}
@@ -2595,8 +2626,27 @@ async function analyseRoot(
 			probesCapped: walk.probesCapped,
 			findingsOmitted: walk.findingsOmitted
 		},
-		gif
+		gif,
+		shared: {
+			keys: walk.pool.keys
+				.filter((key) => !key.foreign)
+				.map((key) => (key.lent ? { ...key, sure: false } : key)),
+			ivs: walk.pool.ivs,
+			opened: [...walk.opened],
+			wantsKeys: walk.wantsKeys
+		}
 	};
+}
+
+/** Decodes a file's pixels again, for the page to ask about once another file has replaced it. */
+async function hold(id: number, bytes: Uint8Array): Promise<AnalysisResponse> {
+	await ready;
+	cached?.image?.free();
+	cached = { id, bytes, inflated: new Uint8Array(), image: null };
+	const png = (JSON.parse(png_structure(bytes, '')) as Structure | null)?.signature === true;
+	cached.inflated = pixelInput(bytes, png, ROOT_PIXEL_LIMIT).inflated;
+	cached.image = new DecodedPixels(bytes, cached.inflated);
+	return { id, status: 'held' };
 }
 
 async function requestPlane(id: number, channel: number, bit: number): Promise<AnalysisResponse> {
@@ -2876,7 +2926,19 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 
 	switch (request.kind) {
 		case 'analyse':
-			return analyseRoot(request.id, request.name, new Uint8Array(request.bytes), request.flagTags);
+			return analyseRoot(
+				request.id,
+				request.name,
+				new Uint8Array(request.bytes),
+				request.flagTags,
+				request.known
+			);
+		case 'hold':
+			// What can't be decoded has no pixels to ask for, and the rest of the file is still held.
+			return hold(request.id, new Uint8Array(request.bytes)).catch(() => ({
+				id: request.id,
+				status: 'held'
+			}));
 		case 'peel':
 			return peelText(request.id, request.text, request.flagTags);
 		case 'withKey':

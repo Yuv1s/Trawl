@@ -3,6 +3,8 @@ import { commands } from 'vitest/browser';
 import { buildSolvePaths } from '$lib/analysis/solve-path';
 import { DEFAULT_FLAG_TAGS, flagTagsParameter } from '$lib/flag-config';
 import AnalysisWorker from '$lib/worker/analysis.worker?worker';
+import { readSet } from '$lib/worker/batch';
+import type { Known } from '$lib/worker/keys';
 import type { AnalysisResponse } from '$lib/worker/protocol';
 import manifest from './manifest.json';
 
@@ -64,7 +66,12 @@ async function load(challenge: Challenge, file: Challenge['files'][number]) {
 	return bytes;
 }
 
-function analyse(name: string, bytes: Uint8Array<ArrayBuffer>, flagTags: string) {
+function analyse(
+	name: string,
+	bytes: Uint8Array<ArrayBuffer>,
+	flagTags: string,
+	known: Known | undefined
+) {
 	const worker = new AnalysisWorker();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	return new Promise<AnalysisResponse>((resolve, reject) => {
@@ -72,9 +79,7 @@ function analyse(name: string, bytes: Uint8Array<ArrayBuffer>, flagTags: string)
 		worker.onerror = (event) => reject(new Error(event.message || 'worker error'));
 		worker.onmessageerror = () => reject(new Error('worker reply could not be read'));
 		worker.onmessage = (event: MessageEvent<AnalysisResponse>) => resolve(event.data);
-		worker.postMessage({ kind: 'analyse', id: 1, name, bytes: bytes.buffer, flagTags }, [
-			bytes.buffer
-		]);
+		worker.postMessage({ kind: 'analyse', id: 1, name, bytes: bytes.buffer, flagTags, known });
 	}).finally(() => {
 		clearTimeout(timer);
 		worker.terminate();
@@ -118,22 +123,38 @@ async function run(challenge: Challenge): Promise<Row> {
 		ms: Math.round(performance.now() - started)
 	});
 	if (!challenge.files.length) return row({ outcome: 'failed', detail: 'no files listed' }, true);
-	let best: Result = { outcome: 'missed', detail: '' };
+	const files: { name: string; bytes: Uint8Array<ArrayBuffer> }[] = [];
 	for (const file of challenge.files) {
-		let bytes: Uint8Array<ArrayBuffer>;
 		try {
-			bytes = await load(challenge, file);
+			const name = file.path.split('/').pop() ?? file.path;
+			files.push({ name, bytes: await load(challenge, file) });
 		} catch (error) {
 			return row({ outcome: 'failed', detail: (error as Error).message }, true);
 		}
-		const name = file.path.split('/').pop() ?? file.path;
-		const result = await analyse(name, bytes, flagTagsFor(challenge.flag)).then(
-			(response) => judge(response, challenge.flag),
-			(error: Error) => ({ outcome: 'failed' as const, detail: error.message })
-		);
-		if (RANK.indexOf(result.outcome) > RANK.indexOf(best.outcome)) best = result;
-		if (best.outcome === 'found') break;
 	}
+	files.sort((a, b) => (a.name < b.name ? -1 : 1));
+
+	const results: Result[] = [];
+	await readSet(
+		files.map(({ name }) => name),
+		async (at, known) => {
+			const { name, bytes } = files[at];
+			const response = await analyse(name, bytes, flagTagsFor(challenge.flag), known).catch(
+				(error: Error) => error
+			);
+			if (response instanceof Error) {
+				results[at] ??= { outcome: 'failed', detail: response.message };
+				return null;
+			}
+			const read = response.status === 'ok';
+			if (read || !results[at]) results[at] = judge(response, challenge.flag);
+			return read ? response.shared : null;
+		},
+		() => results.some(({ outcome }) => outcome === 'found')
+	);
+	const best = results.reduce((a, b) =>
+		RANK.indexOf(b.outcome) > RANK.indexOf(a.outcome) ? b : a
+	);
 	return row(best);
 }
 

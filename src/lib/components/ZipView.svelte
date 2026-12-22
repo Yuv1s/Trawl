@@ -262,8 +262,9 @@
 
 	{#if locked.length > 0}
 		<p class="footnote">
-			Trawl tries passwords it finds written in this file and doesn't guess others. Guessing until a
-			checksum matches is a job for dedicated software on your own hardware.
+			Trawl tries passwords it finds written in this file, or in files dropped with it, and doesn't
+			guess others. Guessing until a checksum matches is a job for dedicated software on your own
+			hardware.
 		</p>
 	{/if}
 </div>

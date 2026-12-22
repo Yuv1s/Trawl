@@ -3,6 +3,7 @@ import {
 	isJpegError,
 	isWavError,
 	type AesSolved,
+	type AnalysisResponse,
 	type AudioSweep,
 	type ChiSquare,
 	type FlagHit,
@@ -27,6 +28,9 @@ import {
 	type WavError,
 	type WavStructure
 } from '$lib/worker/protocol';
+import { matchesFlagTag } from '$lib/flag-config';
+
+type Finished = Extract<AnalysisResponse, { status: 'ok' }>;
 
 export type ToolStatus = 'hit' | 'clear' | 'ready' | 'pending';
 
@@ -179,6 +183,80 @@ export function nestedFindings(roots: NestedArtifact[]): { text: string; origin:
 	};
 	for (const root of roots) walk(root, '');
 	return out;
+}
+
+/** Every flag a tool dug out, as opposed to one written in the open, and which tool it was. */
+function sweptFlags(result: Finished): { text: string; origin: string }[] {
+	const { sweep, audio, paletteStego, gif, aes, zip, pdf, sqlite, pcap, nested } = result;
+	const jpeg = result.jpeg && !isJpegError(result.jpeg) ? result.jpeg : null;
+	return [
+		...(sweep?.candidates.flatMap((c) =>
+			c.flags.map((text) => ({ text, origin: 'from the pixel sweep' }))
+		) ?? []),
+		...(audio?.candidates.flatMap((c) =>
+			c.flags.map((text) => ({ text, origin: 'from the audio sweep' }))
+		) ?? []),
+		...(audio?.tones?.flatMap((tone) =>
+			/[A-Za-z0-9_]{3,}\{[^}]{4,}\}/.test(tone.decoded)
+				? [{ text: tone.decoded, origin: `from ${tone.kind} tones` }]
+				: []
+		) ?? []),
+		...(jpeg?.candidates.flatMap((c) =>
+			c.flags.map((text) => ({ text, origin: 'from the JPEG coefficients' }))
+		) ?? []),
+		...(paletteStego?.candidates.flatMap((c) =>
+			c.flags.map((text) => ({ text, origin: 'from the palette indices' }))
+		) ?? []),
+		...(gif?.sources.flatMap((source) => {
+			const origin =
+				source.kind === 'frame'
+					? `GIF frame ${source.from}`
+					: `the difference between GIF frames ${source.to} and ${source.from}`;
+			return source.lsb.candidates.flatMap((c) =>
+				c.flags.map((text) => ({ text, origin: `from ${origin}` }))
+			);
+		}) ?? []),
+		...(aes?.flatMap((s) => s.flags.map((text) => ({ text, origin: 'from AES decryption' }))) ??
+			[]),
+		...(zip?.entries.flatMap((e) =>
+			(e.flags ?? []).map((text) => ({ text, origin: `from ${e.name}, inside the archive` }))
+		) ?? []),
+		...(pdf?.objects.flatMap((o) =>
+			(o.flags ?? []).map((text) => ({
+				text,
+				origin: `from object ${o.number}, inside the PDF stream`
+			}))
+		) ?? []),
+		...(sqlite?.flags ?? []).map((found) => ({
+			text: found.text,
+			origin: found.deleted
+				? `from a deleted row in ${found.table}`
+				: `from a row in ${found.table}`
+		})),
+		...(pcap?.streams.flatMap((s) =>
+			s.flags.map((text) => ({
+				text,
+				origin: `reassembled from the stream ${s.src} → ${s.dst}`
+			}))
+		) ?? []),
+		...nestedFindings(nested?.roots ?? []).map((found) => ({
+			text: found.text,
+			origin: `from ${found.origin}`
+		}))
+	];
+}
+
+/** The flags in one file that match the reader's formats, each once. */
+export function flagsFound(result: Finished, flagTags: string[]) {
+	const inTheOpen = flagsOf(result.survey, result.structure);
+	const credible = uniqueByText(
+		inTheOpen.filter((f) => f.credible && matchesFlagTag(f.text, flagTags))
+	);
+	const texts = new Set(credible.map((flag) => flag.text));
+	const swept = uniqueByText(
+		sweptFlags(result).filter((f) => matchesFlagTag(f.text, flagTags) && !texts.has(f.text))
+	);
+	return { credible, swept };
 }
 
 /** Whether the automatic walk stopped because a budget ran out. */

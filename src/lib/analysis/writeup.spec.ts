@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalysisResponse } from '$lib/worker/protocol';
-import { writeupMarkdown } from './writeup';
+import { setMarkdown, writeupMarkdown } from './writeup';
 
 type Analysis = Extract<AnalysisResponse, { status: 'ok' }>;
 
@@ -226,4 +226,19 @@ describe('the writeup', () => {
 			expect(markdown).not.toContain(heading);
 		}
 	});
+});
+
+it('writes up a set as a list of its files, then each one read', () => {
+	const markdown = setMarkdown(
+		[{ name: 'a.txt', markdown: '# Trawl analysis\n\n## Flags' }],
+		[{ name: 'b\n# c.txt', why: 'This file is empty.' }],
+		['Some keys were not tried.\n# On d.txt']
+	);
+	expect(markdown.split('\n').filter((line) => line.startsWith('#'))).toEqual([
+		'# Trawl analysis of 2 files',
+		'## Trawl analysis',
+		'### Flags'
+	]);
+	expect(markdown).toContain('not read: `This file is empty.`');
+	expect(markdown).toContain('Some keys were not tried.');
 });

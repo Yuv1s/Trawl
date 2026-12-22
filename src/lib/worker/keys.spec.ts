@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KEYS_KEPT, KeyPool } from './keys';
+import { FOREIGN_KEPT, KEYS_KEPT, KeyPool } from './keys';
 
 function read(text: string, name = 'note.txt') {
 	const pool = new KeyPool();
@@ -92,5 +92,51 @@ describe('the passwords a file gives away', () => {
 		const started = performance.now();
 		read(line);
 		expect(performance.now() - started).toBeLessThan(1000);
+	});
+
+	describe('given what other files gave up', () => {
+		const from = (count: number, sure = false) =>
+			Array.from({ length: count }, (_, i) => ({ text: `theirs${i}`, origin: 'b.txt', sure }));
+
+		it("keeps every key of the file's own", () => {
+			const own = Array.from({ length: KEYS_KEPT }, (_, i) => `line${i}`).join('\n');
+			const pool = new KeyPool();
+			pool.seed({ keys: from(FOREIGN_KEPT + 10), ivs: [] });
+			pool.read(own, 'a.txt');
+			const alone = read(own, 'a.txt');
+			expect(texts(pool).filter((text) => !text.startsWith('theirs'))).toEqual(texts(alone));
+			expect(pool.keys.filter((key) => key.foreign)).toHaveLength(FOREIGN_KEPT);
+		});
+
+		it("leaves room for the file's own labelled keys to count as proof", () => {
+			const pool = new KeyPool();
+			pool.seed({ keys: from(200, true), ivs: [] });
+			pool.read('password: mine', 'a.txt');
+			expect(pool.keys.find(({ text }) => text === 'mine')?.sure).toBe(true);
+			expect(pool.keys.filter((key) => key.foreign && key.sure)).toHaveLength(32);
+		});
+
+		it('counts one the file turns out to hold as its own', () => {
+			const pool = new KeyPool();
+			pool.seed({ keys: from(1), ivs: [] });
+			pool.read('theirs0', 'a.txt');
+			expect(pool.keys).toHaveLength(1);
+			expect(pool.keys[0].foreign).toBeUndefined();
+		});
+
+		it('passes on as unlabelled what only another file labelled', () => {
+			const pool = new KeyPool();
+			pool.seed({ keys: from(1, true), ivs: [] });
+			pool.read('theirs0', 'a.txt');
+			expect(pool.keys).toEqual([{ text: 'theirs0', origin: 'a.txt', sure: true, lent: true }]);
+		});
+
+		it('marks its own key as lent proof, until the file labels it too', () => {
+			const pool = read('theirs0', 'a.txt');
+			pool.seed({ keys: from(1, true), ivs: [] });
+			expect(pool.keys).toEqual([{ text: 'theirs0', origin: 'a.txt', sure: true, lent: true }]);
+			pool.read('password: theirs0', 'inner.txt');
+			expect(pool.keys[0].lent).toBeUndefined();
+		});
 	});
 });

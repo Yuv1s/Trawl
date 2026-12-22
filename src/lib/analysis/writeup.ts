@@ -292,3 +292,22 @@ export function writeupMarkdown(
 	sections.push('', '_Generated locally by Trawl. Verify candidates before submitting._', '');
 	return sections.join('\n');
 }
+
+/** One writeup for files read together: which there were, then each one's own. */
+export function setMarkdown(
+	read: { name: string; markdown: string }[],
+	unread: { name: string; why: string }[],
+	notes: string[]
+): string {
+	const files = [
+		...read.map(({ name }) => clean(name)),
+		...unread.map(({ name, why }) => `${clean(name)}, not read: ${clean(why)}`),
+		...notes.map(clean)
+	];
+	return [
+		`# Trawl analysis of ${read.length + unread.length} files`,
+		'',
+		list(files),
+		...read.map(({ markdown }) => `\n${markdown.replace(/^#/gm, '##')}`)
+	].join('\n');
+}

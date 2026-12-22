@@ -16,20 +16,22 @@ const LONG = new Set<AnalysisRequest['kind']>(['analyse', 'peel', 'withKey']);
  */
 export class Supervisor {
 	private worker: Worker | null = null;
-	private pending = 0;
+	/** The ids of what was asked and not answered, oldest first. */
+	private pending: number[] = [];
 	private timer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(
 		private readonly create: () => Worker,
 		private readonly on: {
 			answer: (response: AnalysisResponse) => void;
-			/** The worker is gone: its script failed, or a request ran past the limit. */
-			lost: (why: 'error' | 'timeout') => void;
+			/** The worker is gone: its script failed, or request `head` ran past the limit. Whatever
+			 *  was queued behind that one went with it, unread. */
+			lost: (why: 'error' | 'timeout', head: number | undefined) => void;
 		}
 	) {}
 
 	get busy(): boolean {
-		return this.pending > 0;
+		return this.pending.length > 0;
 	}
 
 	start(): Worker {
@@ -41,24 +43,26 @@ export class Supervisor {
 		// belongs to the count or the clock now.
 		worker.addEventListener('message', (event: MessageEvent<AnalysisResponse>) => {
 			if (this.worker !== worker) return;
-			this.pending -= 1;
+			this.pending.shift();
 			this.watch();
 			this.on.answer(event.data);
 		});
 		worker.addEventListener('error', () => {
 			if (this.worker !== worker) return;
+			const [head] = this.pending;
 			this.stop();
-			this.on.lost('error');
+			this.on.lost('error', head);
 		});
 		return worker;
 	}
 
-	post(request: AnalysisRequest): void {
-		if (LONG.has(request.kind)) this.abandon();
-		this.start().postMessage(request);
-		this.pending += 1;
+	/** `waits` is for the next file of a set, which must not end what was asked about the last. */
+	post(request: AnalysisRequest, waits = false): void {
+		if (!waits && LONG.has(request.kind)) this.abandon();
+		this.start().postMessage(request, 'bytes' in request ? [request.bytes] : []);
+		this.pending.push(request.id);
 		// Only an answer restarts the clock: a stream of new requests must not keep a hung one alive.
-		if (this.pending === 1) this.watch();
+		if (this.pending.length === 1) this.watch();
 	}
 
 	/** Ends whatever is still running, since it belongs to something the page has left. */
@@ -69,9 +73,16 @@ export class Supervisor {
 		this.start();
 	}
 
+	/** A fresh worker, once nothing is running: a crash or a huge file leaves its mark on one. */
+	renew(): void {
+		if (this.busy) return;
+		this.stop();
+		this.start();
+	}
+
 	stop(): void {
 		clearTimeout(this.timer);
-		this.pending = 0;
+		this.pending = [];
 		this.worker?.terminate();
 		this.worker = null;
 	}
@@ -80,8 +91,9 @@ export class Supervisor {
 		clearTimeout(this.timer);
 		if (!this.busy) return;
 		this.timer = setTimeout(() => {
+			const [head] = this.pending;
 			this.abandon();
-			this.on.lost('timeout');
+			this.on.lost('timeout', head);
 		}, TIME_LIMIT);
 	}
 }

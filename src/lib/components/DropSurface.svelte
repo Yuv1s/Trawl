@@ -2,16 +2,17 @@
 	import { resolve } from '$app/paths';
 	import Logo from '$lib/components/Logo.svelte';
 	import HeaderControls from '$lib/components/HeaderControls.svelte';
+	import { filesIn, named, type Drop } from '$lib/dropped';
 	import { MANTIS_TOOLS, PLANNED, RACK_OVERVIEW, type ToolGroup } from '$lib/analysis/tools';
 
 	let {
-		onfile,
+		onfiles,
 		ontext,
 		onweb,
 		ontour,
 		ondemos
 	}: {
-		onfile: (file: File) => void;
+		onfiles: (drop: Promise<Drop>) => void;
 		ontext: (text: string) => void;
 		onweb: () => void;
 		ontour: () => void;
@@ -59,28 +60,26 @@
 		event.preventDefault();
 		depth = 0;
 		dragging = false;
-		const file = event.dataTransfer?.files?.[0];
-		if (file) onfile(file);
+		if (event.dataTransfer?.types.includes('Files')) onfiles(filesIn(event.dataTransfer));
 	}
 
 	function pick(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (file) onfile(file);
+		const drop = named(input.files ?? []);
+		if (drop.files.length > 0) onfiles(Promise.resolve(drop));
 		input.value = '';
 	}
 
 	/**
-	 * A file if the clipboard holds one, otherwise the text goes to the box.
+	 * Files if the clipboard holds any, otherwise the text goes to the box.
 	 *
 	 * Pasting anywhere on the page is how people already start here, and until now
 	 * that only worked for files. Typing into the box has to keep working, so a
 	 * paste aimed at it is left alone.
 	 */
 	function paste(event: ClipboardEvent) {
-		const file = event.clipboardData?.files?.[0];
-		if (file) {
-			onfile(file);
+		if (event.clipboardData?.files.length) {
+			onfiles(filesIn(event.clipboardData));
 			return;
 		}
 
@@ -100,7 +99,7 @@
 <section
 	class="surface"
 	class:dragging
-	aria-label="Drop a file to analyse"
+	aria-label="Drop files to analyse"
 	ondragenter={enter}
 	ondragleave={leave}
 	ondragover={(e) => e.preventDefault()}
@@ -117,10 +116,10 @@
 		</p>
 
 		<label class="pick" class:armed={dragging}>
-			<input type="file" onchange={pick} />
-			<span>{dragging ? 'Release to analyse' : 'Select a file'}</span>
+			<input type="file" multiple onchange={pick} />
+			<span>{dragging ? 'Release to analyse' : 'Select files'}</span>
 		</label>
-		<span class="alt">or drop one anywhere, or paste from the clipboard</span>
+		<span class="alt">or drop files or a folder anywhere, or paste from the clipboard</span>
 
 		<form class="decode" onsubmit={submit}>
 			<label class="label" for="paste">Or paste a string to decode</label>

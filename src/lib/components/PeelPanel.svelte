@@ -10,6 +10,7 @@
 		rsa,
 		keyed,
 		onkey,
+		onback,
 		onreset
 	}: {
 		input: string;
@@ -18,6 +19,8 @@
 		/** `waiting` until the worker answers; `failed` says why it never will. */
 		keyed: { key: string; attempts: KeyAttempt[] } | { failed: string } | { waiting: true } | null;
 		onkey: (key: string) => void;
+		/** Goes back to the files the text came up among, if there are any. */
+		onback?: () => void;
 		onreset: () => void;
 	} = $props();
 
@@ -300,6 +303,9 @@
 				{peel.depth}
 				{peel.depth === 1 ? 'layer' : 'layers'} peeled
 			</span>
+			{#if onback}
+				<button type="button" class="reset" onclick={onback}>Back to the files</button>
+			{/if}
 			<button type="button" class="reset" onclick={onreset}>New</button>
 			<HeaderControls />
 		</div>

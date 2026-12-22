@@ -1,6 +1,6 @@
 # Trawl
 
-Drop in a file or paste a string, and Trawl looks for whatever is hidden in it. It runs in your
+Drop in files or paste a string, and Trawl looks for whatever is hidden in them. It runs in your
 browser, so nothing gets uploaded.
 
 ![A PNG is dropped onto Trawl and a flag hidden in its pixels appears, then a pasted string is peeled through base64 and hex to another flag.](.github/demo.gif)
@@ -30,6 +30,9 @@ says about itself: hidden text, camera metadata, other files buried inside it, a
 anything stuck on the end where a viewer would never look. You can save a buried
 file with one click. Files inside a ZIP, or carved out of the middle of another
 file, get the same checks automatically, a few levels deep.
+
+Drop in several files, or a folder, and Trawl reads each one, then tries passwords
+written in one on the locked parts of the others.
 
 Cuttlefish, the steganography half, goes after the data itself. It shows every bit
 layer of an image at once so an odd one stands out, and tries up to 84 ways of

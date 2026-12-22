@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { writeupMarkdown } from '$lib/analysis/writeup';
 import { encodePng, pngChunk } from '$lib/pixels/png-encode';
 import AnalysisWorker from './analysis.worker?worker';
+import { readSet } from './batch';
 import type { AnalysisRequest, AnalysisResponse, NestedArtifact } from './protocol';
 
 const WIDTH = 8;
@@ -2023,6 +2024,162 @@ describe('a file built to get in the way', () => {
 			expect(response.notes?.join(' ')).toMatch(/time budget for nested files ran out/);
 		}
 	);
+
+	describe('in a set with others', () => {
+		/** Reads files the way the page does, and gives back the last result of each. */
+		async function set(files: Record<string, Uint8Array>) {
+			const names = Object.keys(files);
+			const last: Extract<AnalysisResponse, { status: 'ok' }>[] = [];
+			await readSet(
+				names,
+				async (at, known) => {
+					const response = await send({
+						kind: 'analyse',
+						id: at + 1,
+						name: names[at],
+						bytes: files[names[at]].slice().buffer,
+						flagTags: 'flag',
+						known
+					});
+					if (response.status !== 'ok') throw new Error(JSON.stringify(response));
+					last[at] = response;
+					return response.shared;
+				},
+				() => false
+			);
+			return Object.fromEntries(names.map((name, at) => [name, last[at]]));
+		}
+		const found = (response: { nested?: { roots: NestedArtifact[] } | null }) =>
+			allFindings(response.nested?.roots ?? []);
+		const lockedZip = async (password: string, inside = REAL, aes = false) =>
+			zipFile([await locked('flag.txt', ascii(inside), password, { aes })]);
+		const note = ascii('The password is "hunter2".');
+
+		it.each([
+			['before', 'a.txt', 'z.zip'],
+			['after', 'z.txt', 'a.zip']
+		])('opens a ZIP with a password from a file read %s it', async (_, text, zip) => {
+			const files = [text, zip].sort();
+			const contents = { [text]: note, [zip]: await lockedZip('hunter2') };
+			const results = await set(Object.fromEntries(files.map((name) => [name, contents[name]])));
+
+			expect(found(results[zip])).toContain(REAL);
+			expect(results[zip].zip!.entries[0].openedWith).toEqual({ key: 'hunter2', origin: text });
+			expect(found(results[text])).not.toContain(REAL);
+		});
+
+		it('opens two ZIPs with one password', async () => {
+			const results = await set({
+				'a.zip': await lockedZip('hunter2', 'flag{the_first}'),
+				'b.zip': await lockedZip('hunter2', 'flag{the_second}', true),
+				'c.txt': note
+			});
+			expect(found(results['a.zip'])).toContain('flag{the_first}');
+			expect(found(results['b.zip'])).toContain('flag{the_second}');
+		});
+
+		it('opens one ZIP with the password inside another', async () => {
+			const results = await set({
+				'a.zip': await lockedZip('opening'),
+				'b.zip': await lockedZip('hunter2', 'password: opening'),
+				'c.txt': note
+			});
+			expect(found(results['a.zip'])).toContain(REAL);
+		});
+
+		const enciphered = (word: string) => {
+			let at = 0;
+			return REAL.replace(/[a-z]/g, (letter) => {
+				const shift = word.charCodeAt(at++ % word.length) - 97;
+				return String.fromCharCode(((letter.charCodeAt(0) - 97 + shift) % 26) + 97);
+			});
+		};
+
+		it('reads a cipher with a word its own file holds, once another file labels it', async () => {
+			const results = await set({
+				'a.zip': zipFile([
+					{ name: 'cipher.txt', data: ascii(enciphered('orchard')) },
+					{ name: 'words.txt', data: ascii('orchard') }
+				]),
+				// Opened in the second round, so the first file is read a third time.
+				'b.zip': await lockedZip('hunter2', 'password: later'),
+				'c.txt': ascii('key: orchard'),
+				'd.txt': note
+			});
+			expect(found(results['a.zip'])).toContain(REAL);
+			const passedOn = results['a.zip'].shared.keys.find(({ text }) => text === 'orchard');
+			expect(passedOn?.sure).toBe(false);
+		});
+
+		it("tries a file's own keys, however deep, before any from another file", async () => {
+			const results = await set({
+				'a.zip': zipFile([
+					await locked('inner.txt', ascii('password: second'), 'first'),
+					await locked('next.txt', ascii('nothing'), 'second'),
+					await locked('last.txt', ascii(REAL), 'third'),
+					{ name: 'readme.txt', data: ascii('password: first') }
+				]),
+				'b.txt': ascii('password: second'),
+				'c.txt': ascii('password: third')
+			});
+			const origins = results['a.zip'].zip!.entries.map((entry) => entry.openedWith?.origin);
+			expect(origins.slice(0, 3)).toEqual(['readme.txt', expect.stringMatching(/inner/), 'c.txt']);
+		});
+
+		it('names the file a key came from, however long its path', async () => {
+			const path = `${'a-long-folder-name/'.repeat(4)}notes.txt`;
+			const results = await set({ [path]: note, 'z.zip': await lockedZip('hunter2') });
+			const names = everyNode(results['z.zip'].nested!.roots).map(({ name }) => name);
+			expect(names.join()).toMatch(/opened with.*…\S*notes\.txt/);
+		});
+
+		it('reads a cipher right when its own file holds a near miss', async () => {
+			const vigenere = enciphered('orchard');
+			const results = await set({
+				'a.zip': zipFile([
+					{ name: 'cipher.txt', data: ascii(vigenere) },
+					{ name: 'hint.txt', data: ascii('key: orchids') }
+				]),
+				'b.txt': ascii('key: orchard')
+			});
+			const flags = found(results['a.zip']).filter((text) => text.includes('{'));
+			expect(new Set(flags)).toEqual(new Set([vigenere, REAL]));
+		});
+
+		it('finds the password beside a file of 5,000 lines', { timeout: 60_000 }, async () => {
+			const lines = Array.from({ length: 5000 }, (_, i) => `password: wrong${i}`).join('\n');
+			const results = await set({
+				'a.zip': await lockedZip('hunter2'),
+				'b.txt': ascii(lines),
+				'c.txt': ascii('hunter2')
+			});
+			expect(found(results['a.zip'])).toContain(REAL);
+		});
+
+		it('leaves a ZIP shut when no file has its password, and says where it looked', async () => {
+			const results = await set({ 'a.zip': await lockedZip('nowhere'), 'b.txt': note });
+			expect(results['a.zip'].zip!.entries[0].notOpened).toMatch(/in these files/);
+		});
+
+		it('answers about a file handed back to it, and not about the last one read', async () => {
+			const first = plainPng();
+			await analyse(first);
+			const before = await send({ kind: 'plane', id: 1, channel: 0, bit: 0 });
+			await send({
+				kind: 'analyse',
+				id: 2,
+				name: 'other',
+				bytes: note.slice().buffer,
+				flagTags: ''
+			});
+			expect((await send({ kind: 'plane', id: 1, channel: 0, bit: 0 })).status).toBe('stale');
+
+			const held = await send({ kind: 'hold', id: 1, bytes: first.slice().buffer });
+			expect(held).toEqual({ id: 1, status: 'held' });
+			expect(await send({ kind: 'plane', id: 1, channel: 0, bit: 0 })).toEqual(before);
+			expect(before.status).toBe('plane');
+		});
+	});
 
 	describe('with a password somewhere in it', () => {
 		const text = (name: string, content: string): Put => ({ name, data: ascii(content) });
