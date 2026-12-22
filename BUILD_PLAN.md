@@ -737,6 +737,58 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
        No source over 32 MiB, one derived buffer at a time, 128 MiB derived in all, 30 seconds.
        Numbered pieces: names that differ only in a number, running from 0 or 1 with no gap, joined
        in number order, 256 MiB at most, and kept only when the join is a file no single piece is.
+       **Design** (2026-12-22, before code, rewritten after a review found 13 faults in the first draft).
+       It replaces the pair order above.
+       - **A made file is a file.** Whatever a check makes joins the list as a file of its own, read by the
+         ordinary `analyse` request with its own budgets and watchdog. Its row names the files it came
+         from, which is the only link shown. Made files are never used to make more, so a handout cut
+         into pieces is joined and read but its entries are not paired. At most 16 are kept.
+       - **Sources.** The files of the set, and the entries of any ZIP among them that the page holds
+         whole: `entry.bytes` as long as the archive says, with no read error. Others are counted in the
+         notes. A ZIP dropped alone counts. The list appears only if something was made, and the ZIP is
+         read again only when a made file gives it a key. At most 256 sources, in the set's order.
+       - **When.** After every file's first read and before keys go round, so a joined ZIP is tried with
+         the set's keys and gives its own. Once keys have gone round, the checks run once more for
+         entries that opened since, and keys go round again, with their own 5 minutes, if that made
+         anything. The checks' own limits cover both passes together. `readSet` asks for made files
+         through a callback that answers with their names, and works out its order again.
+       - **Who does what.** `src/lib/worker/combine.ts` picks pairs and joins from names, sizes and
+         headers. A `combine` request hands the worker two files, both transferred, and is answered
+         `made` with one file or none. The page waits for it in `runs` like an analysis. A pair that
+         crashes or hangs counts as none and is not asked again; what was queued behind it is. The
+         worker lets go of its cached pixels first, so the page marks nothing as held.
+       - **Images,** PNG, BMP and GIF of one width and height, read from the header, and 16 million
+         pixels at most, refused before anything is inflated. Rust makes the XOR and the difference
+         modulo 256 of the red, green and blue values. Two measures over horizontal neighbours: how many differ,
+         and by how much on average, going the short way round 256. Unrelated pictures combine into
+         something at least as busy as the busier one. So a result is kept when the first measure is
+         under three quarters of the two sources' average, or the second under half of it, and the
+         plainer of the two results is the one shown. Each source is in one picture kept this way at
+         most. Otherwise the LSB sweep runs on both and one is kept only for a flag. It is written as a
+         24-bit BMP, which Trawl already reads. Alpha is left out.
+       - **Other files** of one length: the XOR is kept when it is a known file, at least 85% printable,
+         or holds a flag, and equals neither source.
+       - **The bytes that differ,** of the decoded pixels for images and of the file for others: the
+         first 1 MiB of each side's, their XOR and both differences, in order, kept only for a flag.
+       - **Joins.** Two pieces or more, from one folder of one source, with names alike but for one number,
+         running from 0 or 1 with no gap; or `.z01` onward followed by the `.zip` of that name. Kept
+         when the first piece starts a known file and no later piece does. A ZIP may be cut between
+         entries, so there the test is that the first piece has no end record. Also kept when
+         reading the join shows a flag, or text that decodes to a known file, that no piece shows.
+         Numbered screenshots each start a file, so they are not joined.
+       - **A flag alone** keeps a made file only when no source already shows that flag.
+       - **Order.** Joins first, then image pairs and other pairs in turn, those nearest each other in the
+         set's order first, so many files of one kind can't keep the rest out. A pair may cross
+         formats, and may cross from one archive to another. Identical files are not paired.
+       - **Limits.** 64 pairs, 32 MiB a source, 128 MiB made from pairs, and 30 seconds, looked at before each
+         pair. A join may be 256 MiB, since it is only read. What a limit left out is said in the notes.
+       - **Done when.** Fixtures: two noise images whose XOR is a picture, and two whose difference is; a
+         photo and its copy with text written over it or in its low bits; a flag spelled by byte
+         differences; a one-time pad beside its ciphertext; a PNG and a locked ZIP in pieces, the ZIP's
+         password in a third file; all of them again inside one ZIP. Nothing made from unrelated photos,
+         two unrelated text pages, identical files, a file of zeros, numbered whole files, or pieces
+         with a gap. Each in either drop order, a malformed image in a pair, a pair that hangs, and a
+         pair past each limit. The benchmark loses no row.
      - **Step 3, RSA across files.** PEM and DER keys and certificates, with lengths, algorithm and key
        size checked before use. Moduli are checked for a shared factor, and three ciphertexts under
        e = 3 get Hastad's attack. A result counts only when the root is exact and encrypts back.
