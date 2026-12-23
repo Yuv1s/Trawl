@@ -9,11 +9,14 @@
 
 	let {
 		rows,
+		comparing,
 		notes,
 		current,
 		onselect
 	}: {
 		rows: Row[];
+		/** The files are being compared with each other and joined. */
+		comparing: boolean;
 		notes: string[];
 		current: number;
 		onselect: (at: number) => void;
@@ -31,7 +34,8 @@
 	const progress = $derived.by(() => {
 		if (left.length > 0) return `${rows.length - left.length} of ${rows.length} done`;
 		if (rows.some(({ state }) => state === 'retrying')) return 'trying keys from other files';
-		return `${rows.length} files`;
+		if (comparing) return 'comparing files';
+		return `${rows.length} ${rows.length === 1 ? 'file' : 'files'}`;
 	});
 </script>
 

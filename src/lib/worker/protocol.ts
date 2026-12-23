@@ -1009,6 +1009,14 @@ export type Shared = Known & {
 	wantsKeys: boolean;
 };
 
+/** What two files made: their XOR, their difference, or the bytes where they differ. */
+export type Made = {
+	how: 'XOR' | 'minus' | 'differ';
+	/** Kept for a flag, and not for what it looks like. */
+	flag: boolean;
+	bytes: Uint8Array;
+};
+
 export type AnalysisRequest =
 	| {
 			kind: 'analyse';
@@ -1021,6 +1029,18 @@ export type AnalysisRequest =
 	  }
 	/** Makes the worker hold a file already analysed under `id`, so its pixels can be asked for. */
 	| { kind: 'hold'; id: number; bytes: ArrayBuffer }
+	/** Names the format each file opens with. */
+	| { kind: 'identify'; id: number; heads: Uint8Array[] }
+	/** Puts two files together. A flag in `seen`, one to a line, is no reason to keep the result. */
+	| {
+			kind: 'combine';
+			id: number;
+			a: ArrayBuffer;
+			b: ArrayBuffer;
+			image: boolean;
+			flagTags: string;
+			seen: string;
+	  }
 	| { kind: 'plane'; id: number; channel: number; bit: number }
 	| {
 			kind: 'extract';
@@ -1103,6 +1123,8 @@ export type AnalysisResponse =
 	| { id: number; status: 'extract'; label: string; bytes: Uint8Array }
 	| { id: number; status: 'patched'; name: string; bytes: Uint8Array }
 	| { id: number; status: 'held' }
+	| { id: number; status: 'identified'; formats: (string | null)[] }
+	| { id: number; status: 'made'; made: Made | 'same' | 'failed' | null }
 	/** A request for a file the worker no longer holds: `id` is not the analysis that built
 	 *  its cache, so it was not read. */
 	| { id: number; status: 'stale' }

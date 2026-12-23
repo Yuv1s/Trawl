@@ -230,7 +230,7 @@ describe('the writeup', () => {
 
 it('writes up a set as a list of its files, then each one read', () => {
 	const markdown = setMarkdown(
-		[{ name: 'a.txt', markdown: '# Trawl analysis\n\n## Flags' }],
+		[{ name: 'a.txt', markdown: '# Trawl analysis\n\n## Flags', from: 'made from x\n# y and z' }],
 		[{ name: 'b\n# c.txt', why: 'This file is empty.' }],
 		['Some keys were not tried.\n# On d.txt']
 	);
@@ -241,4 +241,5 @@ it('writes up a set as a list of its files, then each one read', () => {
 	]);
 	expect(markdown).toContain('not read: `This file is empty.`');
 	expect(markdown).toContain('Some keys were not tried.');
+	expect(markdown).toContain('a.txt, made from x');
 });

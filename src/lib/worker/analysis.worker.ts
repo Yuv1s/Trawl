@@ -1,9 +1,14 @@
 import init, {
 	aes_probe,
+	combine_files,
+	combine_images,
+	type Combined,
 	DecodedPixels,
 	file_survey,
 	find_flags_for_tags,
+	identify_format,
 	inflate_stream,
+	png_dimensions,
 	png_idat,
 	png_palette,
 	png_patch_ihdr,
@@ -44,6 +49,7 @@ import type {
 	JpegError,
 	JpegStego,
 	KeyAttempt,
+	Made,
 	NestedArtifact,
 	PaletteStego,
 	PdfStructure,
@@ -68,6 +74,7 @@ import type {
 import { attack, looksLikeRsa, parse } from '$lib/analysis/rsa';
 import { isJpegError, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
+import { PAIR_PIXELS } from './combine';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
 const ready = init();
@@ -2649,6 +2656,57 @@ async function hold(id: number, bytes: Uint8Array): Promise<AnalysisResponse> {
 	return { id, status: 'held' };
 }
 
+/** Decodes one image of a pair, or nothing when it is damaged past reading or too large. */
+function decodeForPair(bytes: Uint8Array): DecodedPixels | null {
+	const png = identify_format(bytes) === 'PNG image';
+	try {
+		if (png) {
+			const [width, height] = png_dimensions(bytes);
+			if (width * height > PAIR_PIXELS) return null;
+		}
+		// Eight bytes is the most a pixel takes, and each row has one more.
+		const { inflated } = pixelInput(bytes, png, PAIR_PIXELS * 8);
+		const image = new DecodedPixels(bytes, inflated);
+		if (image.rows() > 0) return image;
+		image.free();
+		return null;
+	} catch (error: unknown) {
+		if (error instanceof WebAssembly.RuntimeError) throw error;
+		return null;
+	}
+}
+
+async function combine(
+	id: number,
+	[a, b]: Uint8Array[],
+	image: boolean,
+	flagTags: string,
+	seen: string
+): Promise<AnalysisResponse> {
+	await ready;
+	cached?.image?.free();
+	cached = null;
+
+	if (a.length === b.length && a.every((byte, at) => byte === b[at])) {
+		return { id, status: 'made', made: 'same' };
+	}
+
+	let found: Combined | undefined;
+	if (image) {
+		const first = decodeForPair(a);
+		const second = first && decodeForPair(b);
+		if (first && second) found = combine_images(first, second, flagTags, seen);
+		first?.free();
+		second?.free();
+		if (!first || !second) return { id, status: 'made', made: 'failed' };
+	} else found = combine_files(a, b, flagTags, seen);
+	if (!found) return { id, status: 'made', made: null };
+
+	const made = { how: found.how() as Made['how'], flag: found.flag(), bytes: found.bytes() };
+	found.free();
+	return { id, status: 'made', made };
+}
+
 async function requestPlane(id: number, channel: number, bit: number): Promise<AnalysisResponse> {
 	await ready;
 	if (!cached?.image) throw new Error('No decoded image is loaded.');
@@ -2939,6 +2997,20 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 				id: request.id,
 				status: 'held'
 			}));
+		case 'identify':
+			return ready.then(() => ({
+				id: request.id,
+				status: 'identified',
+				formats: request.heads.map((head) => identify_format(head) ?? null)
+			}));
+		case 'combine':
+			return combine(
+				request.id,
+				[new Uint8Array(request.a), new Uint8Array(request.b)],
+				request.image,
+				request.flagTags,
+				request.seen
+			);
 		case 'peel':
 			return peelText(request.id, request.text, request.flagTags);
 		case 'withKey':

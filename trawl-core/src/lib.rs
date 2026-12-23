@@ -9,6 +9,7 @@ pub mod aes;
 pub mod binary;
 pub mod bmp;
 pub mod bytes;
+pub mod combine;
 pub mod cuttlefish;
 pub mod elf;
 pub mod exif;
@@ -145,6 +146,51 @@ impl DecodedPixels {
         }
         .ok_or_else(|| JsError::new(&format!("unknown channel set {channels}")))
     }
+}
+
+/// What two files made, and how: "XOR", "minus", or "differ" for the bytes they differ in.
+#[wasm_bindgen]
+pub struct Combined {
+    made: combine::Made,
+}
+
+#[wasm_bindgen]
+impl Combined {
+    pub fn how(&self) -> String {
+        self.made.how.to_string()
+    }
+
+    pub fn flag(&self) -> bool {
+        self.made.flag
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        self.made.bytes.clone()
+    }
+}
+
+/// @param seen the flags already found, one to a line, which are no reason to keep anything
+#[wasm_bindgen]
+pub fn combine_images(
+    a: &DecodedPixels,
+    b: &DecodedPixels,
+    tags: &str,
+    seen: &str,
+) -> Option<Combined> {
+    let seen: Vec<&str> = seen.lines().collect();
+    combine::images(&a.raster, &b.raster, &tag_list(tags), &seen).map(|made| Combined { made })
+}
+
+#[wasm_bindgen]
+pub fn combine_files(a: &[u8], b: &[u8], tags: &str, seen: &str) -> Option<Combined> {
+    let seen: Vec<&str> = seen.lines().collect();
+    combine::files(a, b, &tag_list(tags), &seen).map(|made| Combined { made })
+}
+
+/// The format a file opens with, from its first bytes.
+#[wasm_bindgen]
+pub fn identify_format(head: &[u8]) -> Option<String> {
+    bytes::identify(head).map(str::to_string)
 }
 
 /// The comma-separated flag tags the worker passes across the boundary.

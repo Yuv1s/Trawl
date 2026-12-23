@@ -5,6 +5,7 @@
 	import { setMarkdown, writeupMarkdown } from '$lib/analysis/writeup';
 	import { filesIn, named, type Drop, type Dropped } from '$lib/dropped';
 	import { FILE_LIMIT, FILES_KEPT, readSet } from '$lib/worker/batch';
+	import { Combiner, HEAD, SOURCES_READ, type Source } from '$lib/worker/combine';
 	import type { Known } from '$lib/worker/keys';
 	import AnalysisWorker from '$lib/worker/analysis.worker?worker';
 	import { Supervisor } from '$lib/worker/supervisor';
@@ -63,6 +64,7 @@
 		type AnalysisRequest,
 		type AnalysisResponse,
 		type KeyAttempt,
+		type NestedArtifact,
 		type PeelResult,
 		type Shared
 	} from '$lib/worker/protocol';
@@ -77,6 +79,8 @@
 		| { status: 'keyed' }
 		| { status: 'patched' }
 		| { status: 'held' }
+		| { status: 'identified' }
+		| { status: 'made' }
 		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
@@ -134,10 +138,13 @@
 		id: number;
 		reading: boolean;
 		result: Analysis | null;
+		/** Which files Trawl made this one out of. */
+		from?: string;
 	};
 
 	let members = $state.raw<Member[]>([]);
 	let setNotes = $state.raw<string[]>([]);
+	let comparing = $state(false);
 	let shown = $state(0);
 	/** Until the reader picks a file or a tool, the first file with a flag opens itself. */
 	let picked = false;
@@ -154,9 +161,9 @@
 	/** The worker has crashed or read something huge, and the next file should get a fresh one. */
 	let worn = false;
 	const HUGE = 32 << 20;
-	/** What is waiting for each analysis in the worker. */
+	/** What is waiting for each file, or each pair of them, in the worker. */
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing on the page reads it
-	const runs = new Map<number, (result: Analysis | null | 'again') => void>();
+	const runs = new Map<number, (answer: AnalysisResponse | null | 'again') => void>();
 
 	const supervisor = new Supervisor(() => new AnalysisWorker(), {
 		answer: received,
@@ -190,6 +197,7 @@
 		runs.clear();
 		members = [];
 		setNotes = [];
+		comparing = false;
 		shown = wanted = 0;
 		picked = false;
 		keyed = null;
@@ -263,12 +271,13 @@
 
 	function received(result: AnalysisResponse) {
 		const settle = runs.get(result.id);
-		if (settle && (result.status === 'ok' || result.status === 'error')) {
+		if (settle) {
 			runs.delete(result.id);
 			settle(result);
 			return;
 		}
 		if (result.id !== shownId || result.status === 'held' || result.status === 'ok') return;
+		if (result.status === 'identified' || result.status === 'made') return;
 
 		if (result.status === 'error') {
 			unanswered(result.detail);
@@ -397,12 +406,29 @@
 		setNotes = notes;
 		await show(readable[0] ?? 0);
 
+		const gone = () => set !== setId;
+		let skipped = 0;
+		const combiner = new Combiner({ pair: compare, shows: showsMore, stopped: gone });
 		const untried = await readSet(
 			readable.map((at) => all[at].name),
 			(index, known) => analyse(readable[index], known),
-			() => set !== setId
+			gone,
+			async () => {
+				comparing = true;
+				const found = await sourcesOf(readable);
+				if (gone()) return [];
+				skipped = found.skipped;
+				const made = await combiner.pass(found.sources);
+				if (gone()) return [];
+				comparing = false;
+				for (const { name, file, from } of made) {
+					readable.push(members.length);
+					members = [...members, { ...member({ name, file }), from }];
+				}
+				return made.map(({ name }) => name);
+			}
 		);
-		if (set !== setId) return;
+		if (gone()) return;
 		const left = [...notes];
 		if (untried.cut) {
 			left.push(
@@ -417,36 +443,148 @@
 				`Trawl could not finish reading ${name} again with passwords from the other files. What it shows is from the first read.`
 			);
 		}
-		setNotes = left;
+		if (skipped > 0) {
+			left.push(
+				`Trawl did not compare ${skipped.toLocaleString()} of these files with the others. It could not keep a full copy of them, or there are more than ${SOURCES_READ}.`
+			);
+		}
+		setNotes = [...left, ...combiner.notes()];
 	}
 
-	/** Has the worker read a file, from the start again if it was lost before getting to it. */
-	async function run(file: File, name: string, known?: Known): Promise<Analysis | null> {
+	/** The files of the set that Trawl did not make, and what is whole inside their archives. */
+	async function sourcesOf(readable: number[]) {
+		const set = setId;
+		const sources: Omit<Source, 'head' | 'format'>[] = [];
+		let skipped = 0;
+		for (const at of readable) {
+			const { name, file, size, from, result } = members[at];
+			if (from !== undefined) continue;
+			sources.push({ id: `${at}`, name, place: '', size, blob: (end) => file!.slice(0, end) });
+			const inside = (result?.status === 'ok' && result.zip?.entries) || [];
+			for (const [index, entry] of inside.entries()) {
+				const { uncompressed, bytes, readError } = entry;
+				if (uncompressed === 0 || (entry.encrypted && !entry.openedWith)) continue;
+				if (!bytes || readError || bytes.length !== uncompressed) {
+					if (inside.length > 1 || readable.length > 1) skipped += 1;
+					continue;
+				}
+				sources.push({
+					id: `${at}/${index}`,
+					name: entry.name,
+					place: name,
+					size: bytes.length,
+					blob: (end) => new Blob([bytes.slice(0, end)])
+				});
+			}
+		}
+		skipped += sources.splice(SOURCES_READ).length;
+		if (sources.length < 2) return { sources: [], skipped };
+
+		const heads = await Promise.all(
+			sources.map(async ({ blob }) => {
+				const head = await blob(HEAD)
+					.arrayBuffer()
+					.catch(() => new ArrayBuffer(0));
+				return new Uint8Array(head);
+			})
+		);
+		if (set !== setId) return { sources: [], skipped };
+		const answer = await tell((id) => ({ kind: 'identify', id, heads }));
+		if (answer?.status !== 'identified') return { sources: [], skipped };
+		return {
+			sources: sources.map((source, at) => ({
+				...source,
+				head: heads[at],
+				format: answer.formats[at]
+			})),
+			skipped
+		};
+	}
+
+	/** Every flag already on show, or passed over for a reason, in any file of the set. */
+	function flagsSeen(): Set<string> {
+		return new Set(
+			members.flatMap(({ result }) => {
+				if (result?.status !== 'ok') return [];
+				const { credible, swept } = finds(result);
+				const open = flagsOf(result.survey, result.structure);
+				return [...open, ...credible, ...swept].map(({ text }) => text);
+			})
+		);
+	}
+
+	/** The files that text in this one decoded to, as their format and size. */
+	const decodedIn = (artifacts: NestedArtifact[]): { format: string; size: number }[] =>
+		artifacts.flatMap(({ source, format, size, children }) => [
+			...(source === 'mantis' && format ? [{ format, size }] : []),
+			...decodedIn(children)
+		]);
+
+	const compare: ConstructorParameters<typeof Combiner>[0]['pair'] = async (one, two, image) => {
+		const seen = [...flagsSeen()].join('\n');
+		const answer = await tell(async (id) => {
+			const [a, b] = await Promise.all([one, two].map(({ blob }) => blob().arrayBuffer()));
+			return { kind: 'combine', id, a, b, image, flagTags: flagTagsString(), seen };
+		});
+		if (answer?.status === 'error') worn = true;
+		return answer?.status === 'made' ? answer.made : 'failed';
+	};
+
+	/** Whether a file made by joining others shows a flag, or decodes to a file, that they do not. */
+	async function showsMore(file: File): Promise<boolean> {
+		const result = await run(file, file.name);
+		if (result?.status !== 'ok') return false;
+		const seen = flagsSeen();
+		const { credible, swept } = finds(result);
+		if ([...credible, ...swept].some(({ text }) => !seen.has(text))) return true;
+		const before = members.flatMap(({ result: other }) =>
+			other?.status === 'ok' ? decodedIn(other.nested?.roots ?? []) : []
+		);
+		return decodedIn(result.nested?.roots ?? []).some(({ format, size }) =>
+			before.every((other) => other.format !== format || other.size < size)
+		);
+	}
+
+	/** Has the worker answer for the set, asking again if it was lost before getting to this. */
+	async function tell(
+		build: (id: number) => AnalysisRequest | null | Promise<AnalysisRequest | null>
+	): Promise<AnalysisResponse | null> {
 		const set = setId;
 		for (;;) {
-			const bytes = await file.arrayBuffer().catch(() => null);
-			if (set !== setId) return null;
-			if (!bytes) {
-				const why =
-					'The browser could not read this file. If it is a folder, drop what is inside it.';
-				return refused(name, file.size, why);
-			}
+			const id = ++ticket;
+			const request = await Promise.resolve(build(id)).catch(() => null);
+			if (set !== setId || !request) return null;
 			if (worn && !supervisor.busy) {
 				supervisor.renew();
 				worn = false;
 			}
-			const id = ++ticket;
-			held = id;
-			const result = await new Promise<Analysis | null | 'again'>((settle) => {
+			held = request.kind === 'analyse' ? id : -1;
+			const answer = await new Promise<AnalysisResponse | null | 'again'>((settle) => {
 				runs.set(id, settle);
-				supervisor.post(
-					{ kind: 'analyse', id, name, bytes, flagTags: flagTagsString(), known },
-					true
-				);
+				supervisor.post(request, true);
 			});
 			if (set !== setId) return null;
-			if (result !== 'again') return result;
+			if (answer !== 'again') return answer;
 		}
+	}
+
+	async function run(file: File, name: string, known?: Known): Promise<Analysis | null> {
+		const set = setId;
+		let unread = false;
+		const answer = await tell(async (id) => {
+			const bytes = await file.arrayBuffer().catch(() => null);
+			unread = bytes === null;
+			return bytes && { kind: 'analyse', id, name, bytes, flagTags: flagTagsString(), known };
+		});
+		if (set !== setId) return null;
+		if (unread) {
+			const why =
+				'The browser could not read this file. If it is a folder, drop what is inside it.';
+			return refused(name, file.size, why);
+		}
+		if (answer?.status !== 'ok' && answer?.status !== 'error') return null;
+		worn ||= answer.status !== 'ok' || answer.crashed.length > 0 || file.size > HUGE;
+		return answer;
 	}
 
 	/** Reads one file of the set, and keeps an earlier result if reading it again fails. */
@@ -457,8 +595,6 @@
 		if (!result) return null;
 		if (result.status === 'error') result = { ...result, name, size };
 
-		const crashed = result.status !== 'ok' || result.crashed.length > 0;
-		worn ||= crashed || size > HUGE;
 		const earlier = members[at].result;
 		// Other files' keys can take the time that found more without them. A flag gone from a read
 		// that got to the end was a wrong one.
@@ -785,10 +921,10 @@
 
 	/** Hands the current analysis off as Markdown, to the clipboard or as a file. */
 	async function exportWriteup(action: 'copy' | 'download'): Promise<void> {
-		const read = members.flatMap(({ name, result }) => {
+		const read = members.flatMap(({ name, result, from }) => {
 			if (result?.status !== 'ok') return [];
 			const { credible, swept } = finds(result);
-			return [{ name, markdown: writeupMarkdown(result, credible, swept) }];
+			return [{ name, from, markdown: writeupMarkdown(result, credible, swept) }];
 		});
 		if (read.length === 0) return;
 		const unread = members.flatMap(({ name, result }) => {
@@ -857,7 +993,7 @@
 
 	const rows = $derived(
 		members.map((entry): Row => {
-			const { name, size, result, reading } = entry;
+			const { name, size, result, reading, from } = entry;
 			const read = result?.status === 'ok';
 			const kind = read ? `${result.survey.format ?? 'unidentified'} · ` : '';
 			return {
@@ -871,7 +1007,10 @@
 						: read
 							? 'read'
 							: 'failed',
-				detail: result?.status === 'error' ? result.detail : `${kind}${size.toLocaleString()} B`,
+				detail: [
+					result?.status === 'error' ? result.detail : `${kind}${size.toLocaleString()} B`,
+					...(from ? [from] : [])
+				].join(' · '),
 				flags: flagCount(entry)
 			};
 		})
@@ -1222,8 +1361,8 @@
 
 			<div class="body">
 				<aside class="rack-pane" data-tour={survey ? 'rack' : undefined}>
-					{#if members.length > 1}
-						<FileList {rows} notes={setNotes} current={shown} onselect={chooseFile} />
+					{#if members.length > 1 || setNotes.length > 0}
+						<FileList {rows} {comparing} notes={setNotes} current={shown} onselect={chooseFile} />
 					{/if}
 					{#if survey}
 						<ToolRack {built} planned={PLANNED} active={activeTool} onselect={selectTool} />

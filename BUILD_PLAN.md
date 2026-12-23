@@ -755,7 +755,8 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
        - **Who does what.** `src/lib/worker/combine.ts` picks pairs and joins from names, sizes and
          headers. A `combine` request hands the worker two files, both transferred, and is answered
          `made` with one file or none. The page waits for it in `runs` like an analysis. A pair that
-         crashes or hangs counts as none and is not asked again; what was queued behind it is. The
+         crashes, hangs or will not decode counts as none, is not asked again, and is counted in the
+         notes; what was queued behind it is. The
          worker lets go of its cached pixels first, so the page marks nothing as held.
        - **Images,** PNG, BMP and GIF of one width and height, read from the header, and 16 million
          pixels at most, refused before anything is inflated. Rust makes the XOR and the difference
@@ -777,9 +778,10 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
          reading the join shows a flag, or text that decodes to a known file, that no piece shows.
          Numbered screenshots each start a file, so they are not joined.
        - **A flag alone** keeps a made file only when no source already shows that flag.
-       - **Order.** Joins first, then image pairs and other pairs in turn, those nearest each other in the
-         set's order first, so many files of one kind can't keep the rest out. A pair may cross
-         formats, and may cross from one archive to another. Identical files are not paired.
+       - **Order.** Joins first, then image pairs and other pairs in turn, so many files of one kind
+         can't keep the rest out. Pairs whose first bytes match go first, which settles copies before
+         anything is compared with them, then those nearest each other in the set's order. A pair may
+         cross formats, and may cross from one archive to another. A copy uses up no pair.
        - **Limits.** 64 pairs, 32 MiB a source, 128 MiB made from pairs, and 30 seconds, looked at before each
          pair. A join may be 256 MiB, since it is only read. What a limit left out is said in the notes.
        - **Done when.** Fixtures: two noise images whose XOR is a picture, and two whose difference is; a

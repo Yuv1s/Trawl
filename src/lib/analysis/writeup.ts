@@ -295,12 +295,12 @@ export function writeupMarkdown(
 
 /** One writeup for files read together: which there were, then each one's own. */
 export function setMarkdown(
-	read: { name: string; markdown: string }[],
+	read: { name: string; markdown: string; from?: string }[],
 	unread: { name: string; why: string }[],
 	notes: string[]
 ): string {
 	const files = [
-		...read.map(({ name }) => clean(name)),
+		...read.map(({ name, from }) => clean(from ? `${name}, ${from}` : name)),
 		...unread.map(({ name, why }) => `${clean(name)}, not read: ${clean(why)}`),
 		...notes.map(clean)
 	];

@@ -59,7 +59,9 @@ export class Supervisor {
 	/** `waits` is for the next file of a set, which must not end what was asked about the last. */
 	post(request: AnalysisRequest, waits = false): void {
 		if (!waits && LONG.has(request.kind)) this.abandon();
-		this.start().postMessage(request, 'bytes' in request ? [request.bytes] : []);
+		const handed =
+			'bytes' in request ? [request.bytes] : 'a' in request ? [request.a, request.b] : [];
+		this.start().postMessage(request, handed);
 		this.pending.push(request.id);
 		// Only an answer restarts the clock: a stream of new requests must not keep a hung one alive.
 		if (this.pending.length === 1) this.watch();

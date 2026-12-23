@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { setTourChoice } from '$lib';
 import { buildPixelDemo } from '$lib/tour/demo';
+import { ascii, concat, littleEndian, locked, noise, zipFile } from '$lib/worker/fixtures';
 import type { AnalysisRequest, AnalysisResponse } from '$lib/worker/protocol';
 import { TIME_LIMIT } from '$lib/worker/supervisor';
 import Page from './+page.svelte';
@@ -43,6 +44,56 @@ const settled = (count: number) =>
 		.toBe(`${count} files`);
 const recovered = () => document.querySelector('.recovered')?.textContent ?? '';
 
+/** A 24-bit BMP, whose rows of 64 pixels need no padding. */
+const SIDE = 64;
+const bmp = (pixels: Uint8Array) =>
+	concat(
+		ascii('BM'),
+		littleEndian([4, 54 + pixels.length], [4, 0], [4, 54], [4, 40], [4, SIDE], [4, SIDE]),
+		littleEndian([2, 1], [2, 24], [4, 0], [4, 0], [4, 0], [4, 0], [4, 0], [4, 0]),
+		pixels
+	);
+const xor = (a: Uint8Array, b: Uint8Array) => a.map((byte, at) => byte ^ b[at]);
+const cut = (bytes: Uint8Array, ...at: number[]) =>
+	[0, ...at].map((from, i) => bytes.slice(from, at[i]));
+const summary = () => rows().map(({ name, state }) => `${name}: ${state}`);
+const notes = () => document.querySelector('.files div[role=status]')?.textContent ?? '';
+
+/** Every kind of thing two or more files can hide between them, with what Trawl makes of each. */
+async function handout(): Promise<{ files: [string, Uint8Array][]; made: string[] }> {
+	const share = noise(SIDE * SIDE * 3, 3);
+	const secret = new Uint8Array(share.length).map((_, at) =>
+		at % (SIDE * 3) > 60 && at > 6000 ? 180 : 20
+	);
+	const text = utf8('Meet at the harbour wall at nine. flag{one_time_pad} is the word.');
+	const pad = noise(text.length, 4);
+	const plain = noise(900, 5);
+	const changed = plain.slice();
+	utf8('flag{byte_differences}').forEach((letter, at) => (changed[at * 30] ^= letter));
+	const picture = demo();
+	const vault = zipFile([await locked('in.txt', utf8('flag{locked_and_split}'), 'hunter2')]);
+	return {
+		files: [
+			['share/a.bmp', bmp(share)],
+			['share/b.bmp', bmp(xor(share, secret))],
+			['pad/key', pad],
+			['pad/message', xor(text, pad)],
+			['bytes/x.bin', plain],
+			['bytes/y.bin', changed],
+			...cut(picture, 300, 700).map((part, at): [string, Uint8Array] => [`p/pic.${at}`, part]),
+			...cut(vault, 40).map((part, at): [string, Uint8Array] => [`v/v.zip.00${at + 1}`, part]),
+			['note.txt', utf8('password: hunter2')]
+		],
+		made: [
+			'a.bmp XOR b.bmp: no flag',
+			'key XOR message: 1 flag',
+			'pic.0 to pic.2, joined: 1 flag',
+			'v.zip.001 to v.zip.002, joined: 1 flag',
+			'where x.bin and y.bin differ: 1 flag'
+		]
+	};
+}
+
 const RealWorker = window.Worker;
 const realTimeout = window.setTimeout;
 const demo = () => buildPixelDemo().bytes.slice();
@@ -60,6 +111,7 @@ describe('several files at once', () => {
 		window.setTimeout = realTimeout;
 	});
 
+	let workers = 0;
 	type Send = (request: AnalysisRequest) => void;
 	/** Puts `handle` between the page and its worker, from a fresh page on. */
 	async function through(
@@ -69,6 +121,7 @@ describe('several files at once', () => {
 		window.Worker = class extends RealWorker {
 			constructor(...how: ConstructorParameters<typeof Worker>) {
 				super(...how);
+				workers += 1;
 				// Added before the page's own listener, so it runs first.
 				this.addEventListener('message', ({ data }) => alter(data));
 			}
@@ -304,6 +357,165 @@ describe('several files at once', () => {
 			.toMatch(note);
 	});
 
+	it.each(['forwards', 'backwards'])(
+		'finds what files hide between them, %s',
+		WAIT,
+		async (way) => {
+			const { files, made } = await handout();
+			const all = files.map(([name, bytes]) => file(name.replaceAll('/', '_'), bytes.slice()));
+			drop(...(way === 'forwards' ? all : all.reverse()));
+			await settled(all.length + made.length);
+			expect(
+				summary()
+					.slice(all.length)
+					.map((line) => line.replace(/\b(share|pad|bytes|p|v)_/g, ''))
+					.sort()
+			).toEqual(made);
+			expect(notes()).toBe('');
+			for (const flag of ['one_time_pad', 'byte_differences', 'locked_and_split']) {
+				expect(recovered()).toContain(`flag{${flag}}`);
+			}
+		}
+	);
+
+	it('finds the same inside one archive', WAIT, async () => {
+		const { files, made } = await handout();
+		drop(file('handout.zip', zipFile(files.map(([name, data]) => ({ name, data })))));
+		await settled(1 + made.length);
+		expect(summary().slice(1).sort()).toEqual(made);
+		expect(rows().find(({ name }) => name.startsWith('a.bmp'))!.detail).toContain(
+			'made from share/a.bmp in handout.zip and share/b.bmp in handout.zip'
+		);
+	});
+
+	it('compares what a key from another file opened', WAIT, async () => {
+		const text = utf8('Meet at the harbour wall at nine. flag{after_the_key} is the word.');
+		const pad = noise(text.length, 4);
+		const vault = zipFile([await locked('pad', pad, 'hunter2')]);
+		drop(file('a.zip', vault), file('b.txt', 'password: hunter2'), file('c.bin', xor(text, pad)));
+		await expect.poll(summary, WAIT).toContain('pad XOR c.bin: 1 flag');
+		await settled(4);
+	});
+
+	it('joins text that is a flag or a file only when whole', WAIT, async () => {
+		const encoded = btoa(String.fromCharCode(...demo()));
+		drop(
+			...cut(utf8(`the word is ${FLAG}`), 20).map((part, at) => file(`t${at}.txt`, part)),
+			...cut(utf8(encoded), 400, 800).map((part, at) => file(`u${at}.txt`, part)),
+			file('w1.txt', 'one'),
+			file('w2.txt', 'more')
+		);
+		await settled(9);
+		expect(
+			rows()
+				.slice(7)
+				.map(({ name }) => name)
+		).toEqual(['t0.txt to t1.txt, joined', 'u0.txt to u2.txt, joined']);
+	});
+
+	it('opens an archive in volumes', WAIT, async () => {
+		const vault = zipFile([
+			{ name: 'a.txt', data: utf8('nothing here') },
+			{ name: 'b.txt', data: utf8(`${'x'.repeat(200)} ${FLAG}`) }
+		]);
+		const [first, last] = cut(concat(ascii('PK\x07\x08'), vault), 160);
+		drop(file('v.zip', last), file('v.z01', first));
+		await settled(3);
+		expect(summary()[2]).toBe('v.z01 to v.zip, joined: 1 flag');
+	});
+
+	it('makes nothing from files that only look alike', WAIT, async () => {
+		const smooth = (across: number, down: number) =>
+			new Uint8Array(SIDE * SIDE * 3).map((_, at) => {
+				const [x, y] = [Math.floor(at / 3) % SIDE, Math.floor(at / 3 / SIDE)];
+				return 128 + 90 * Math.sin(x * across + y * down);
+			});
+		const same = noise(500, 9);
+		const dropped = [
+			file('photo1.bmp', bmp(smooth(0.2, 0.1))),
+			file('photo2.bmp', bmp(smooth(0.07, 0.31))),
+			file('same1', same),
+			file('same2', same),
+			file('zeros', new Uint8Array(500)),
+			file('part1', noise(40, 1)),
+			file('part2', noise(41, 2)),
+			file('part4', noise(42, 3))
+		];
+		drop(...dropped);
+		await settled(dropped.length);
+		expect(notes()).toBe('');
+	});
+
+	it('gets past a damaged image, and compares the others', WAIT, async () => {
+		const share = noise(SIDE * SIDE * 3, 3);
+		const other = xor(share, new Uint8Array(share.length).fill(20, 0, 6000));
+		const broken = demo();
+		new DataView(broken.buffer).setUint32(16, SIDE);
+		new DataView(broken.buffer).setUint32(20, SIDE);
+		drop(file('a.png', broken.slice(0, 40)), file('b.bmp', bmp(share)), file('c.bmp', bmp(other)));
+		await settled(4);
+		expect(summary()[3]).toContain('b.bmp XOR c.bmp');
+		await expect.poll(notes).toContain('could not compare 2 pairs of files');
+	});
+
+	it('loses only the pair the worker is lost over', WAIT, async () => {
+		let asked = 0;
+		await through((request, send, fail) => {
+			if (request.kind === 'combine' && ++asked === 1) setTimeout(fail);
+			else send(request);
+		});
+		const text = utf8(`Meet at the harbour wall at nine. ${FLAG} is the word.`);
+		const pad = noise(text.length, 4);
+		drop(file('a', noise(text.length, 8)), file('b', xor(text, pad)), file('c', pad));
+		await settled(4);
+		expect(summary()[3]).toBe('b XOR c: 1 flag');
+		await expect.poll(notes).toContain('could not compare 1 pair of files');
+		expect(asked).toBe(3);
+	});
+
+	it('says when a lone archive held more than it compared', WAIT, async () => {
+		const large = new Uint8Array(17 << 20);
+		drop(
+			file(
+				'a.zip',
+				zipFile([
+					{ name: 'b', data: utf8('b') },
+					{ name: 'a', data: large }
+				])
+			)
+		);
+		await expect.poll(notes, WAIT).toContain('did not compare 1 of these files');
+	});
+
+	it(
+		'says so when the only entry of an archive among other files was too large to keep',
+		WAIT,
+		async () => {
+			const large = zipFile([{ name: 'a', data: new Uint8Array(17 << 20) }]);
+			drop(file('a.zip', large), file('b.txt', 'one'));
+			await expect.poll(notes, WAIT).toContain('did not compare 1 of these files');
+		}
+	);
+
+	it('starts a new worker after a joined file crashes part of it', WAIT, async () => {
+		let reading = 0;
+		let comparing = 0;
+		await through(
+			(request, send) => {
+				if (request.kind === 'analyse' && request.name.includes('joined')) reading ||= workers;
+				if (request.kind === 'combine') comparing = workers;
+				send(request);
+			},
+			(answer) => {
+				if (answer.status === 'ok' && answer.name.includes('joined')) answer.crashed.push('zip');
+			}
+		);
+		const [a, b] = [FLAG.slice(0, 7), FLAG.slice(7)];
+		drop(file('p.0', a), file('p.1', b), file('x', 'one'), file('y', 'two'));
+		await settled(5);
+		expect(comparing).toBe(reading + 1);
+	});
+
 	it('shows a carved file it already has instead of listing it twice', WAIT, async () => {
 		const png = demo();
 		const cover = new Uint8Array(png.length + 64);
@@ -332,6 +544,39 @@ describe('several files at once', () => {
 		await expect
 			.element(page.getByRole('heading', { name: 'Analysis failed' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('sends nothing of the old set once a new one arrives', WAIT, async () => {
+		const later: string[] = [];
+		let arrived = false;
+		await through((request, send) => {
+			const old = request.kind === 'analyse' && request.name.startsWith('p');
+			if (arrived && (old || request.kind === 'combine')) later.push(request.kind);
+			if (!arrived && request.kind === 'analyse' && request.name.includes('joined')) {
+				arrived = true;
+				const transfer = new DataTransfer();
+				transfer.items.add(file('new.txt', FLAG));
+				window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true }));
+			}
+			send(request);
+		});
+		drop(...['pa1', 'pa2', 'pb1', 'pb2', 'pc1', 'pc2'].map((name) => file(name, `${name} text`)));
+		await expect.poll(recovered, WAIT).toContain(FLAG);
+		expect(arrived).toBe(true);
+		expect(later).toEqual([]);
+	});
+
+	it('does not list a flag again that a file already shows', WAIT, async () => {
+		const plain = `The word is ${FLAG}. Nothing else to see.`;
+		drop(
+			file('a', plain),
+			file(
+				'b',
+				noise(plain.length, 6).map((byte) => byte | 0x80)
+			)
+		);
+		await settled(2);
+		expect(notes()).toBe('');
 	});
 
 	it('drops the old set when a new one arrives', WAIT, async () => {

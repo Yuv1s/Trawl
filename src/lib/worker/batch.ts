@@ -72,48 +72,72 @@ export function offer(members: Member[], at: number): Known & { cut: boolean } {
 /**
  * Reads every file of a set by itself, then reads again each one that another file's key could
  * still change, until no file has a key left to give. `read` answers null for a file that could
- * not be read, whose earlier result stands.
+ * not be read, whose earlier result stands. `combine` makes files out of those read and answers
+ * with their names, which follow the rest: once before keys go round, and once more after, for
+ * what the keys opened.
  */
 export async function readSet(
 	names: string[],
 	read: (at: number, known?: Known) => Promise<Shared | null>,
-	stopped: () => boolean
+	stopped: () => boolean,
+	combine: () => Promise<string[]> = async () => []
 ): Promise<Untried> {
-	const members: Member[] = names.map((name) => ({ name, shared: null }));
+	const members: Member[] = [];
 	const untried: Untried = { cut: false, late: false, failed: [] };
 	const seconds: number[] = [];
-	for (const [at, member] of members.entries()) {
-		if (stopped()) return untried;
-		const started = performance.now();
-		member.shared = await read(at);
-		seconds[at] = Math.round((performance.now() - started) / 1000);
+	const given: Set<string>[] = [];
+
+	async function add(more: string[]) {
+		for (const name of more) {
+			if (stopped()) return;
+			const at = members.push({ name, shared: null }) - 1;
+			given.push(new Set());
+			const started = performance.now();
+			members[at].shared = await read(at);
+			seconds[at] = Math.round((performance.now() - started) / 1000);
+		}
 	}
 
-	const deadline = performance.now() + RETRY_TIME;
-	const given = members.map(() => new Set<string>());
-	// Quickest first, so a few slow files can't use up the time the others need.
-	const order = [...members.keys()].sort((a, b) => seconds[a] - seconds[b]);
-	for (let again = true; again;) {
-		again = false;
-		for (const at of order) {
-			const member = members[at];
-			if (!member.shared?.wantsKeys) continue;
-			const { keys, ivs, cut } = offer(members, at);
-			untried.cut ||= cut;
-			const own = member.shared.ivs;
-			const fresh = [
-				...keys.map((key) => `${key.sure} ${key.text}`),
-				...ivs.filter((iv) => !own.includes(iv))
-			].filter((text) => !given[at].has(text));
-			if (fresh.length === 0) continue;
-			if (stopped()) return untried;
-			if (performance.now() > deadline) return { ...untried, late: true };
-			for (const text of fresh) given[at].add(text);
-			const shared = await read(at, { keys, ivs });
-			if (shared) member.shared = shared;
-			else untried.failed.push(member.name);
-			again = true;
+	/** @return whether any file was read again */
+	async function round(): Promise<boolean> {
+		const deadline = performance.now() + RETRY_TIME;
+		// Quickest first, so a few slow files can't use up the time the others need.
+		const order = [...members.keys()].sort((a, b) => seconds[a] - seconds[b]);
+		let ever = false;
+		for (let again = true; again;) {
+			again = false;
+			for (const at of order) {
+				const member = members[at];
+				if (!member.shared?.wantsKeys) continue;
+				const { keys, ivs, cut } = offer(members, at);
+				untried.cut ||= cut;
+				const own = member.shared.ivs;
+				const fresh = [
+					...keys.map((key) => `${key.sure} ${key.text}`),
+					...ivs.filter((iv) => !own.includes(iv))
+				].filter((text) => !given[at].has(text));
+				if (fresh.length === 0) continue;
+				if (stopped()) return false;
+				if (performance.now() > deadline) {
+					untried.late = true;
+					return ever;
+				}
+				for (const text of fresh) given[at].add(text);
+				const shared = await read(at, { keys, ivs });
+				if (shared) member.shared = shared;
+				else untried.failed.push(member.name);
+				again = ever = true;
+			}
 		}
+		return ever;
+	}
+
+	await add(names);
+	if (!stopped()) await add(await combine());
+	if ((await round()) && !stopped()) {
+		const more = await combine();
+		await add(more);
+		if (more.length > 0) await round();
 	}
 	return untried;
 }

@@ -112,6 +112,50 @@ describe('reading a set', () => {
 		return { reads, untried };
 	}
 
+	it('reads what was made, and tries its keys and those of the others on it', async () => {
+		const reads: string[] = [];
+		const passes = [['made'], ['late'], ['never']];
+		const read = async (at: number, known?: Known) => {
+			const keys = known?.keys.map(({ text }) => text) ?? [];
+			reads.push([at, ...keys].join(' '));
+			if (at === 0) return locked({ opened: keys });
+			if (at === 1) return holding([key('from the set')]);
+			return holding([key(at === 2 ? 'from made' : 'from late')], { wantsKeys: at === 2 });
+		};
+		const untried = await readSet(
+			['a', 'b'],
+			read,
+			() => false,
+			async () => passes.shift() ?? []
+		);
+		expect(reads.slice(0, 3)).toEqual(['0', '1', '2']);
+		expect(reads).toContain('2 from the set');
+		expect(reads).toContain('3');
+		expect(
+			reads
+				.findLast((line) => line.startsWith('0'))!
+				.split(' from ')
+				.slice(1)
+				.sort()
+		).toEqual(['late', 'made', 'the set']);
+		expect(passes).toEqual([['never']]);
+		expect(untried).toEqual({ cut: false, late: false, failed: [] });
+	});
+
+	it('looks once for what can be made when no key changed anything', async () => {
+		let looked = 0;
+		await readSet(
+			['a'],
+			async () => holding([]),
+			() => false,
+			async () => {
+				looked += 1;
+				return [];
+			}
+		);
+		expect(looked).toBe(1);
+	});
+
 	it('reads a lone file once', async () => {
 		const { reads, untried } = await run([() => locked()]);
 		expect(reads).toEqual([{ at: 0, keys: [] }]);
