@@ -18,8 +18,8 @@ const DIGEST: usize = 20;
 
 fn sha1_block(state: &mut [u32; 5], block: &[u8; BLOCK]) {
     let mut words = [0u32; 80];
-    for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for (word, bytes) in words.iter_mut().zip(block.as_chunks().0) {
+        *word = u32::from_be_bytes(*bytes);
     }
     for i in 16..80 {
         words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
@@ -44,24 +44,23 @@ fn sha1_block(state: &mut [u32; 5], block: &[u8; BLOCK]) {
 
 /// Finishes a hash that has already taken in `before` bytes, a whole number of blocks.
 fn sha1_from(mut state: [u32; 5], before: usize, data: &[u8]) -> [u8; DIGEST] {
-    let mut chunks = data.chunks_exact(BLOCK);
-    for chunk in &mut chunks {
-        sha1_block(&mut state, chunk.try_into().unwrap());
+    let (blocks, rest) = data.as_chunks();
+    for block in blocks {
+        sha1_block(&mut state, block);
     }
 
-    let rest = chunks.remainder();
     let mut last = [0u8; BLOCK * 2];
     last[..rest.len()].copy_from_slice(rest);
     last[rest.len()] = 0x80;
     let length = if rest.len() < BLOCK - 8 { BLOCK } else { BLOCK * 2 };
     last[length - 8..length].copy_from_slice(&((before + data.len()) as u64 * 8).to_be_bytes());
-    for chunk in last[..length].chunks_exact(BLOCK) {
-        sha1_block(&mut state, chunk.try_into().unwrap());
+    for block in last[..length].as_chunks().0 {
+        sha1_block(&mut state, block);
     }
 
     let mut out = [0u8; DIGEST];
-    for (bytes, word) in out.chunks_exact_mut(4).zip(state) {
-        bytes.copy_from_slice(&word.to_be_bytes());
+    for (bytes, word) in out.as_chunks_mut().0.iter_mut().zip(state) {
+        *bytes = word.to_be_bytes();
     }
     out
 }
