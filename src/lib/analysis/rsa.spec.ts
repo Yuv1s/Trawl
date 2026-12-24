@@ -9,6 +9,7 @@ import {
 	isqrt,
 	known,
 	looksLikeRsa,
+	messageBytes,
 	modpow,
 	parse,
 	sharedFactor,
@@ -66,7 +67,15 @@ describe('arithmetic', () => {
 	it('reads a message out of the number that carries it', () => {
 		expect(toBytes(toNumber('hello'))).toBe('hello');
 		// Padding sits in front and is stepped over.
-		expect(toBytes(BigInt('0x0002ffff0068690000') >> 16n)).toContain('hi');
+		expect(toBytes(BigInt(`0x0002${'ff'.repeat(8)}006869`))).toBe('hi');
+	});
+
+	it('takes off nothing that is not padding', () => {
+		// Seven bytes of it is one too few.
+		const short = `0x02${'ff'.repeat(7)}006869`;
+		expect(messageBytes(BigInt(short))).toHaveLength(11);
+		// A PNG opens with a byte that is not a character.
+		expect([...messageBytes(0x89504e470d0a1a0an)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
 	});
 });
 
@@ -78,6 +87,11 @@ describe('reading what was pasted', () => {
 
 	it('reads hex as readily as decimal', () => {
 		expect(parse('n: 0xca1\ne: 0x11').n).toBe(3233n);
+	});
+
+	it('reads capitals, and names and numbers in quotes', () => {
+		expect(parse('N = 3233\nE = 17')).toMatchObject({ n: 3233n, e: 17n });
+		expect(parse('{"n": 3233, "e": "0x11", \'c\': 5}')).toMatchObject({ n: 3233n, e: 17n, c: 5n });
 	});
 
 	it('reads a second modulus for the shared factor check', () => {
@@ -104,6 +118,14 @@ describe('attacks', () => {
 		expect(found?.attack).toBe('Factors were given');
 		expect(found?.d).toBe(2753n);
 		expect(modpow(2790n, found!.d!, 3233n)).toBe(65n);
+	});
+
+	it('uses a private exponent it was given, unless it is not for this key', () => {
+		expect(known(parse('n = 3233\nd = 2753\nc = 2790'))?.message).toBe('A');
+		expect(known(parse('n = 3233\ne = 17\nd = 413\nc = 2790'))?.message).toBe('A');
+		// Too large to divide out, so nothing else is found either.
+		const n = (1n << 89n) - 1n;
+		expect(known({ n: n * n, e: 17n, d: 2753n, c: 5n })).toBeNull();
 	});
 
 	it('factors a modulus small enough to divide out', () => {
@@ -184,6 +206,16 @@ describe('attacks', () => {
 		const found = wiener({ n, e });
 		expect(found?.attack).toBe("Wiener's attack");
 		expect(found?.d).toBe(d);
+	});
+
+	it('finds a small exponent hundreds of steps along', () => {
+		// 2 ** 1279 - 1 and 2 ** 2203 - 1 are prime, and d is 618 bits long.
+		const p = (1n << 1279n) - 1n;
+		const q = (1n << 2203n) - 1n;
+		const phi = (p - 1n) * (q - 1n);
+		let d = 3n ** 390n + 2n;
+		while (gcd(d, phi) !== 1n) d += 2n;
+		expect(wiener({ n: p * q, e: invert(d, phi)! })?.d).toBe(d);
 	});
 
 	it('gives up on a key with nothing wrong with it', () => {

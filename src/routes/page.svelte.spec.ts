@@ -2,6 +2,7 @@ import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { setTourChoice } from '$lib';
+import { modpow } from '$lib/analysis/rsa';
 import { buildPixelDemo } from '$lib/tour/demo';
 import { ascii, concat, littleEndian, locked, noise, zipFile } from '$lib/worker/fixtures';
 import type { AnalysisRequest, AnalysisResponse } from '$lib/worker/protocol';
@@ -60,6 +61,38 @@ const summary = () => rows().map(({ name, state }) => `${name}: ${state}`);
 const notes = () => document.querySelector('.files div[role=status]')?.textContent ?? '';
 
 /** Every kind of thing two or more files can hide between them, with what Trawl makes of each. */
+/** A new 2,048-bit private key, and a message padded and encrypted under it. */
+async function keyAndCiphertext(message: Uint8Array) {
+	const { privateKey, publicKey } = await crypto.subtle.generateKey(
+		{
+			name: 'RSASSA-PKCS1-v1_5',
+			modulusLength: 2048,
+			publicExponent: new Uint8Array([1, 0, 1]),
+			hash: 'SHA-256'
+		},
+		true,
+		['sign', 'verify']
+	);
+	const der = new Uint8Array(await crypto.subtle.exportKey('pkcs8', privateKey));
+	const body = btoa(String.fromCharCode(...der)).replace(/.{64}/g, '$&\n');
+	const { n } = await crypto.subtle.exportKey('jwk', publicKey);
+	const hex = (bytes: Iterable<number>) =>
+		Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	const modulus = atob(n!.replaceAll('-', '+').replaceAll('_', '/'));
+	const padded = [0, 2, ...Array(253 - message.length).fill(9), 0, ...message];
+	const sealed = modpow(
+		BigInt(`0x${hex(padded)}`),
+		65537n,
+		BigInt(`0x${hex(Array.from(modulus, (char) => char.charCodeAt(0)))}`)
+	);
+	return {
+		pem: `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`,
+		sealed: Uint8Array.from(sealed.toString(16).padStart(512, '0').match(/../g)!, (pair) =>
+			parseInt(pair, 16)
+		)
+	};
+}
+
 async function handout(): Promise<{ files: [string, Uint8Array][]; made: string[] }> {
 	const share = noise(SIDE * SIDE * 3, 3);
 	const secret = new Uint8Array(share.length).map((_, at) =>
@@ -71,6 +104,7 @@ async function handout(): Promise<{ files: [string, Uint8Array][]; made: string[
 	const changed = plain.slice();
 	utf8('flag{byte_differences}').forEach((letter, at) => (changed[at * 30] ^= letter));
 	const picture = demo();
+	const rsa = await keyAndCiphertext(utf8('flag{a_key_elsewhere}'));
 	const vault = zipFile([await locked('in.txt', utf8('flag{locked_and_split}'), 'hunter2')]);
 	return {
 		files: [
@@ -82,10 +116,13 @@ async function handout(): Promise<{ files: [string, Uint8Array][]; made: string[
 			['bytes/y.bin', changed],
 			...cut(picture, 300, 700).map((part, at): [string, Uint8Array] => [`p/pic.${at}`, part]),
 			...cut(vault, 40).map((part, at): [string, Uint8Array] => [`v/v.zip.00${at + 1}`, part]),
+			['rsa/flag.enc', rsa.sealed],
+			['rsa/key.pem', utf8(rsa.pem)],
 			['note.txt', utf8('password: hunter2')]
 		],
 		made: [
 			'a.bmp XOR b.bmp: no flag',
+			'flag.enc, decrypted: 1 flag',
 			'key XOR message: 1 flag',
 			'pic.0 to pic.2, joined: 1 flag',
 			'v.zip.001 to v.zip.002, joined: 1 flag',
@@ -368,11 +405,16 @@ describe('several files at once', () => {
 			expect(
 				summary()
 					.slice(all.length)
-					.map((line) => line.replace(/\b(share|pad|bytes|p|v)_/g, ''))
+					.map((line) => line.replace(/\b(share|pad|bytes|p|v|rsa)_/g, ''))
 					.sort()
 			).toEqual(made);
 			expect(notes()).toBe('');
-			for (const flag of ['one_time_pad', 'byte_differences', 'locked_and_split']) {
+			for (const flag of [
+				'one_time_pad',
+				'byte_differences',
+				'locked_and_split',
+				'a_key_elsewhere'
+			]) {
 				expect(recovered()).toContain(`flag{${flag}}`);
 			}
 		}
@@ -388,6 +430,18 @@ describe('several files at once', () => {
 		);
 	});
 
+	it('finds one message sent to three keys in a lone file', WAIT, async () => {
+		const message = BigInt(
+			`0x${Array.from(utf8('flag{three_copies}'), (byte) => byte.toString(16)).join('')}`
+		);
+		const n = [1n, 3n, 7n].map((more) => 2n ** 200n + more);
+		const c = n.map((modulus) => modpow(message, 3n, modulus));
+		drop(file('out.txt', `n = [${n}]\ne = 3\nc = [${c}]`));
+		await settled(2);
+		expect(summary()[1]).toBe('out.txt, decrypted: 1 flag');
+		expect(rows()[1].detail).toContain('decrypted from three copies, because e is only 3');
+	});
+
 	it('compares what a key from another file opened', WAIT, async () => {
 		const text = utf8('Meet at the harbour wall at nine. flag{after_the_key} is the word.');
 		const pad = noise(text.length, 4);
@@ -398,7 +452,8 @@ describe('several files at once', () => {
 	});
 
 	it('joins text that is a flag or a file only when whole', WAIT, async () => {
-		const encoded = btoa(String.fromCharCode(...demo()));
+		const small = zipFile([{ name: 'a.bin', data: noise(700, 6) }]);
+		const encoded = btoa(String.fromCharCode(...small));
 		drop(
 			...cut(utf8(`the word is ${FLAG}`), 20).map((part, at) => file(`t${at}.txt`, part)),
 			...cut(utf8(encoded), 400, 800).map((part, at) => file(`u${at}.txt`, part)),

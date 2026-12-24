@@ -1,4 +1,5 @@
 import type { Report } from '$lib/analysis/rsa';
+import type { RsaSolved } from '$lib/analysis/rsa-set';
 import type { Known } from './keys';
 
 export type Chunk = {
@@ -1041,6 +1042,14 @@ export type AnalysisRequest =
 			flagTags: string;
 			seen: string;
 	  }
+	/** Breaks the RSA keys in a set with what its files hold between them, for `time` ms at most. */
+	| {
+			kind: 'rsa';
+			id: number;
+			files: { name: string; bytes: ArrayBuffer }[];
+			flagTags: string;
+			time: number;
+	  }
 	| { kind: 'plane'; id: number; channel: number; bit: number }
 	| {
 			kind: 'extract';
@@ -1125,6 +1134,7 @@ export type AnalysisResponse =
 	| { id: number; status: 'held' }
 	| { id: number; status: 'identified'; formats: (string | null)[] }
 	| { id: number; status: 'made'; made: Made | 'same' | 'failed' | null }
+	| ({ id: number; status: 'rsa' } & RsaSolved)
 	/** A request for a file the worker no longer holds: `id` is not the analysis that built
 	 *  its cache, so it was not read. */
 	| { id: number; status: 'stale' }

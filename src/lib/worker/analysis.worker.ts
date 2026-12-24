@@ -71,7 +71,8 @@ import type {
 	ZipEntry,
 	AesSolved
 } from './protocol';
-import { attack, looksLikeRsa, parse } from '$lib/analysis/rsa';
+import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
+import { solveSet } from '$lib/analysis/rsa-set';
 import { isJpegError, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
 import { PAIR_PIXELS } from './combine';
@@ -581,10 +582,6 @@ const NAME_LENGTH = 160;
 const FINDING_LENGTH = 512;
 /** Longest a node's damage runs: what opening it said, then up to three of its readers. */
 const DAMAGE_LENGTH = 4 * NAME_LENGTH;
-
-/** The largest number the walk tries RSA on, past any real key. A file can name one long enough
- *  to keep a single modpow busy for an hour, and nothing stops a sync call part way. */
-const RSA_LIMIT = 1n << 8192n;
 
 function rsaSized(text: string): boolean {
 	return Object.values(parse(text)).every((value) => value === undefined || value < RSA_LIMIT);
@@ -3011,6 +3008,19 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 				request.flagTags,
 				request.seen
 			);
+		case 'rsa':
+			return ready.then(() => ({
+				id: request.id,
+				status: 'rsa',
+				...solveSet(
+					request.files.map(({ name, bytes }) => ({ name, bytes: new Uint8Array(bytes) })),
+					(bytes) =>
+						printableRatio(bytes) >= 0.85 ||
+						identify_format(bytes) !== undefined ||
+						scanFlags(bytes, request.flagTags).flags.length > 0,
+					request.time
+				)
+			}));
 		case 'peel':
 			return peelText(request.id, request.text, request.flagTags);
 		case 'withKey':

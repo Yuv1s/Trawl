@@ -849,6 +849,12 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
          the clock left untried is counted in the notes. What a limit or a refused key
          left out is counted in the notes, and so is a source over 256 KiB whose first bytes are a PEM
          header or a named number.
+       - **Settled while building.** A lone file of 256 KiB or less is checked too, since one file can
+         hold several keys. A list of ciphertexts under one modulus is one message in pieces. A lone c
+         beside several moduli is tried under each, like a loose one. A file with only a d, or only one
+         prime, is not matched to a key in another file. A list is read to 512 numbers, and a message with
+         a piece past that, or a piece too long, is not made, since it would have a hole. Only moduli of
+         256 bits or more are tried on a loose ciphertext.
        - **Done when.** Fixtures: a private key beside a padded ciphertext, raw, hex, base64 and one integer; a
          public key with close primes beside one, and one with a small d; a public key with e = 3 beside
          an unpadded one; a message that is a PNG; n, d and c with no e; one JSON file with a small d; three

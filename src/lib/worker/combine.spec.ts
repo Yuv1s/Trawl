@@ -9,8 +9,12 @@ import {
 	PAIR_OUTPUT,
 	PAIR_SIZE,
 	PAIRS_TRIED,
+	RSA_SIZE,
+	RSA_TIME,
+	RSA_TOTAL,
 	type Source
 } from './combine';
+import type { RsaSolved } from '$lib/analysis/rsa-set';
 import { ascii, concat, littleEndian, zipFile } from './fixtures';
 import type { Made } from './protocol';
 
@@ -113,10 +117,12 @@ describe('the checks between files', () => {
 		bytes: ascii('made'),
 		...more
 	});
+	const nothing = { unread: 0, numbers: 0, moduli: 0, ciphertexts: 0, threes: 0, checks: 0 };
 	function combiner(
 		pair: (a: Source, b: Source) => Made | 'same' | 'failed' | null = () => null,
 		shows: (file: File) => boolean = () => false,
-		stopped = () => false
+		stopped = () => false,
+		rsa: (sources: Source[], time: number) => Partial<RsaSolved> | null = () => ({})
 	) {
 		const asked: string[] = [];
 		const read: string[] = [];
@@ -128,6 +134,10 @@ describe('the checks between files', () => {
 			shows: async (file) => {
 				read.push(await file.text());
 				return shows(file);
+			},
+			rsa: async (sources, time) => {
+				const solved = rsa(sources, time);
+				return solved && { found: [], left: nothing, spent: 0, ...solved };
 			},
 			stopped
 		});
@@ -305,5 +315,91 @@ describe('the checks between files', () => {
 		const { checks } = combiner(() => xor());
 		expect(await checks.pass(many)).toHaveLength(MADE_KEPT);
 		expect(checks.notes()).toHaveLength(1);
+	});
+
+	describe('RSA', () => {
+		const solving = (rsa: (sources: Source[], time: number) => Partial<RsaSolved> | null) =>
+			combiner(undefined, undefined, undefined, rsa).checks;
+		const message = (text: string, from = [1, 0], key = false) => ({
+			how: 'with a private key',
+			key,
+			from,
+			bytes: ascii(text)
+		});
+		const files = [source('d/key', 'k', { place: 'x.zip' }), source('d/flag.enc', 'cipher')];
+
+		it('makes a file of each recovery, once', async () => {
+			const seen: [number, number][] = [];
+			const checks = solving((sources, time) => {
+				seen.push([sources.length, time]);
+				return {
+					found: [message('one'), message('one'), message('n = 1', [0], true)],
+					spent: 4000
+				};
+			});
+			const made = await checks.pass(files);
+			expect(made.map(({ name, from }) => [name, from])).toEqual([
+				['flag.enc, decrypted', 'decrypted with a private key, from d/flag.enc and d/key in x.zip'],
+				['key, private key', 'key broken with a private key, from d/key in x.zip']
+			]);
+			expect(await made[0].file.text()).toBe('one');
+			expect(await checks.pass(files)).toEqual([]);
+			expect(await checks.pass([...files, source('new', 'later')])).toEqual([]);
+			expect(seen).toEqual([
+				[2, RSA_TIME],
+				[3, RSA_TIME - 4000]
+			]);
+			expect(checks.notes()).toEqual([]);
+		});
+
+		it('leaves out what is too big, and says so only of what looks like keys', async () => {
+			const asked: string[][] = [];
+			const checks = solving((sources) => (asked.push(sources.map(({ name }) => name)), {}));
+			const big = new Uint8Array(RSA_SIZE + 1);
+			await checks.pass([
+				source('small', 'one'),
+				source('noise', big),
+				source('list', concat(ascii('{"n": 12'), big)),
+				source('pem', concat(ascii('-----BEGIN PUBLIC KEY-----'), big))
+			]);
+			expect(asked).toEqual([['small']]);
+			expect(checks.notes()).toEqual([expect.stringMatching(/^Trawl did not read 2 files that/)]);
+
+			const full = new Uint8Array(RSA_SIZE);
+			const many = Array.from({ length: RSA_TOTAL / RSA_SIZE + 1 }, (_, at) =>
+				source(`${'y'.repeat(at)}`, full)
+			);
+			await checks.pass(many);
+			expect(asked[1]).toHaveLength(RSA_TOTAL / RSA_SIZE);
+		});
+
+		it('stops at the number of files it keeps', async () => {
+			const found = Array.from({ length: MADE_KEPT + 2 }, (_, at) => message(`${at}`));
+			const checks = solving(() => ({ found }));
+			expect(await checks.pass(files)).toHaveLength(MADE_KEPT);
+			const later = [...files, source('pub', 'n = 77')];
+			expect(await checks.pass(later)).toEqual([]);
+			expect(checks.notes()).toEqual(
+				expect.arrayContaining([
+					expect.stringMatching(/^Trawl left out 2 RSA results/),
+					expect.stringMatching(/^Trawl did not check these files for RSA keys/)
+				])
+			);
+		});
+
+		it('says what was left out, and that the check failed', async () => {
+			const left = { unread: 2, numbers: 1, moduli: 3, ciphertexts: 0, threes: 48, checks: 1 };
+			const checks = solving(() => ({ left }));
+			await checks.pass(files);
+			expect(checks.notes()).toEqual([
+				expect.stringMatching(/^Trawl could not read 2 key blocks\. /),
+				expect.stringMatching(
+					/^Trawl left 1 number, 3 RSA keys, 48 sets of three ciphertexts and 1 check out of/
+				)
+			]);
+			const failing = solving(() => null);
+			expect(await failing.pass(files)).toEqual([]);
+			expect(failing.notes()).toEqual(['Trawl could not finish its RSA checks on these files.']);
+		});
 	});
 });

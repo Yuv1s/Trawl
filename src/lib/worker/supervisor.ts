@@ -60,7 +60,13 @@ export class Supervisor {
 	post(request: AnalysisRequest, waits = false): void {
 		if (!waits && LONG.has(request.kind)) this.abandon();
 		const handed =
-			'bytes' in request ? [request.bytes] : 'a' in request ? [request.a, request.b] : [];
+			'bytes' in request
+				? [request.bytes]
+				: 'a' in request
+					? [request.a, request.b]
+					: 'files' in request
+						? request.files.map(({ bytes }) => bytes)
+						: [];
 		this.start().postMessage(request, handed);
 		this.pending.push(request.id);
 		// Only an answer restarts the clock: a stream of new requests must not keep a hung one alive.

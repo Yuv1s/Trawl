@@ -32,7 +32,9 @@ file with one click. Files inside a ZIP, or carved out of the middle of another
 file, get the same checks automatically, a few levels deep.
 
 Drop in several files, or a folder, and Trawl reads each one, then tries passwords
-written in one on the locked parts of the others.
+written in one on the locked parts of the others. It also compares files of the same
+size, joins numbered pieces, and tries the RSA keys in some files on the ciphertexts
+in others, including keys that are weak or share a prime.
 
 Cuttlefish, the steganography half, goes after the data itself. It shows every bit
 layer of an image at once so an odd one stands out, and tries up to 84 ways of

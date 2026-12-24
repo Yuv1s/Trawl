@@ -5,7 +5,7 @@
 	import { setMarkdown, writeupMarkdown } from '$lib/analysis/writeup';
 	import { filesIn, named, type Drop, type Dropped } from '$lib/dropped';
 	import { FILE_LIMIT, FILES_KEPT, readSet } from '$lib/worker/batch';
-	import { Combiner, HEAD, SOURCES_READ, type Source } from '$lib/worker/combine';
+	import { Combiner, HEAD, RSA_SIZE, SOURCES_READ, type Source } from '$lib/worker/combine';
 	import type { Known } from '$lib/worker/keys';
 	import AnalysisWorker from '$lib/worker/analysis.worker?worker';
 	import { Supervisor } from '$lib/worker/supervisor';
@@ -81,6 +81,7 @@
 		| { status: 'held' }
 		| { status: 'identified' }
 		| { status: 'made' }
+		| { status: 'rsa' }
 		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
@@ -408,7 +409,12 @@
 
 		const gone = () => set !== setId;
 		let skipped = 0;
-		const combiner = new Combiner({ pair: compare, shows: showsMore, stopped: gone });
+		const combiner = new Combiner({
+			pair: compare,
+			shows: showsMore,
+			rsa: solveRsa,
+			stopped: gone
+		});
 		const untried = await readSet(
 			readable.map((at) => all[at].name),
 			(index, known) => analyse(readable[index], known),
@@ -478,7 +484,8 @@
 			}
 		}
 		skipped += sources.splice(SOURCES_READ).length;
-		if (sources.length < 2) return { sources: [], skipped };
+		// A lone file can still hold several RSA keys.
+		if (sources.length < 2 && !(sources[0]?.size <= RSA_SIZE)) return { sources: [], skipped };
 
 		const heads = await Promise.all(
 			sources.map(async ({ blob }) => {
@@ -528,6 +535,17 @@
 		});
 		if (answer?.status === 'error') worn = true;
 		return answer?.status === 'made' ? answer.made : 'failed';
+	};
+
+	const solveRsa: ConstructorParameters<typeof Combiner>[0]['rsa'] = async (sources, time) => {
+		const answer = await tell(async (id) => {
+			const files = await Promise.all(
+				sources.map(async ({ name, blob }) => ({ name, bytes: await blob().arrayBuffer() }))
+			);
+			return { kind: 'rsa', id, files, flagTags: flagTagsString(), time };
+		});
+		if (answer?.status === 'error') worn = true;
+		return answer?.status === 'rsa' ? answer : null;
 	};
 
 	/** Whether a file made by joining others shows a flag, or decodes to a file, that they do not. */

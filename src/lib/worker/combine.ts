@@ -1,3 +1,12 @@
+import {
+	CIPHERTEXTS_TRIED,
+	KEY_SIZE,
+	MODULI_TRIED,
+	NUMBERS_READ,
+	THREES_TRIED,
+	type RsaLeft,
+	type RsaSolved
+} from '$lib/analysis/rsa-set';
 import type { Made } from './protocol';
 
 export const PAIRS_TRIED = 64;
@@ -8,6 +17,10 @@ export const JOIN_SIZE = 256 << 20;
 export const COMBINE_TIME = 30_000;
 export const MADE_KEPT = 16;
 export const SOURCES_READ = 256;
+/** The largest file read for RSA keys and numbers, and the most of them together. */
+export const RSA_SIZE = 256 << 10;
+export const RSA_TOTAL = 16 << 20;
+export const RSA_TIME = 10_000;
 /** Enough of a file to name its format and, for an image, its size. */
 export const HEAD = 512;
 /** Longest name read for a number. A name in an archive can be thousands of digits long. */
@@ -139,6 +152,12 @@ async function ended(piece: Blob): Promise<boolean> {
 	);
 }
 
+/** How a file of keys or of named RSA numbers starts. */
+const KEYS_START =
+	/^(-----BEGIN |[\s{"']*(n|e|c|ct|ciphertext|d|p|q)[_ ]?\d{0,3}["']?\s*[=:]\s*["'[]?\d)/i;
+const listed = (names: string[]) =>
+	names.length < 2 ? names.join() : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
 const NAMES: Record<Made['how'], (a: string, b: string) => string> = {
 	XOR: (a, b) => `${a} XOR ${b}`,
 	minus: (a, b) => `${a} minus ${b}`,
@@ -159,6 +178,18 @@ export class Combiner {
 	private output = 0;
 	private spent = 0;
 	private kept = 0;
+	private readonly rsa = {
+		read: new Set<string>(),
+		/** Files that look like keys and were too big, or too many, to read. */
+		unread: new Set<string>(),
+		made: new Set<string>(),
+		spent: 0,
+		failed: false,
+		/** Set when the other checks had used up the time or the new files. */
+		skipped: false,
+		unkept: 0,
+		left: null as RsaLeft | null
+	};
 
 	constructor(
 		private readonly ask: {
@@ -166,6 +197,8 @@ export class Combiner {
 			pair: (a: Source, b: Source, image: boolean) => Promise<Made | 'same' | 'failed' | null>;
 			/** Whether reading the joined file shows something no piece does. */
 			shows: (file: File) => Promise<boolean>;
+			/** Null when the check failed. */
+			rsa: (sources: Source[], time: number) => Promise<RsaSolved | null>;
 			stopped: () => boolean;
 		}
 	) {}
@@ -204,6 +237,36 @@ export class Combiner {
 			for (const piece of pieces) this.joined.add(piece.id);
 			const ends = `${label(pieces[0])} to ${label(pieces[pieces.length - 1])}`;
 			keep(name, `${pieces.length} pieces joined, ${ends}`, whole);
+		}
+
+		const keys = this.keySources(sources);
+		if (keys.some(({ id }) => !this.rsa.read.has(id))) {
+			if (full()) {
+				this.rsa.skipped = keys.some((key) => this.looksLikeKeys(key));
+			} else {
+				this.rsa.skipped = false;
+				const solved = await this.ask.rsa(keys, RSA_TIME - this.rsa.spent);
+				if (this.ask.stopped()) return [];
+				for (const { id } of keys) this.rsa.read.add(id);
+				this.rsa.failed = solved === null;
+				this.rsa.left = solved?.left ?? null;
+				this.rsa.spent += solved?.spent ?? RSA_TIME;
+				for (const { how, key, from, bytes } of solved?.found ?? []) {
+					const content = new TextDecoder('latin1').decode(bytes);
+					if (this.rsa.made.has(content)) continue;
+					if (full()) {
+						this.rsa.unkept += 1;
+						continue;
+					}
+					this.rsa.made.add(content);
+					const files = from.map((at) => keys[at]);
+					keep(
+						`${base(files[0].name)}, ${key ? 'private key' : 'decrypted'}`,
+						`${key ? 'key broken' : 'decrypted'} ${how}, from ${listed(files.map(label))}`,
+						new Blob([bytes.slice()])
+					);
+				}
+			}
 		}
 
 		for (const { a, b, image, output } of pairs(sources)) {
@@ -250,6 +313,25 @@ export class Combiner {
 		return made;
 	}
 
+	private looksLikeKeys({ head }: Source): boolean {
+		return KEYS_START.test(new TextDecoder('latin1').decode(head));
+	}
+
+	/** The files small enough to read for keys, up to what one request carries. */
+	private keySources(sources: Source[]): Source[] {
+		let total = 0;
+		return sources.filter((source) => {
+			const { id, size } = source;
+			if (size === 0) return false;
+			if (size <= RSA_SIZE && total + size <= RSA_TOTAL) {
+				total += size;
+				return true;
+			}
+			if (this.looksLikeKeys(source)) this.rsa.unread.add(id);
+			return false;
+		});
+	}
+
 	/** Whether the names and first bytes already say these are one file cut up. */
 	private async fits([first, ...rest]: Source[]): Promise<boolean> {
 		if (first.head[0] === 0x50 && first.head[1] === 0x4b) {
@@ -280,6 +362,49 @@ export class Combiner {
 		if (joins.size > 0) {
 			notes.push(
 				`Trawl left ${some(joins.size, 'set')} of numbered files unjoined. It joins up to ${JOIN_SIZE >> 20} MB, and stops after ${COMBINE_TIME / 1000} seconds or ${MADE_KEPT} new files.`
+			);
+		}
+		return [...notes, ...this.rsaNotes(some)];
+	}
+
+	private rsaNotes(some: (count: number, one: string) => string): string[] {
+		const { unread, failed, skipped, unkept, left } = this.rsa;
+		const notes: string[] = [];
+		if (unread.size > 0) {
+			notes.push(
+				`Trawl did not read ${some(unread.size, 'file')} that looked like RSA keys or numbers. It reads files up to ${RSA_SIZE >> 10} KB for those, and ${RSA_TOTAL >> 20} MB in all.`
+			);
+		}
+		if (failed) notes.push('Trawl could not finish its RSA checks on these files.');
+		if (skipped) {
+			notes.push(
+				`Trawl did not check these files for RSA keys, because it had already spent ${COMBINE_TIME / 1000} seconds on them or made ${MADE_KEPT} new files.`
+			);
+		}
+		if (unkept > 0) {
+			notes.push(
+				`Trawl left out ${some(unkept, 'RSA result')}, because it stops after ${COMBINE_TIME / 1000} seconds or ${MADE_KEPT} new files.`
+			);
+		}
+		if (left && left.unread > 0) {
+			notes.push(
+				`Trawl could not read ${some(left.unread, 'key block')}. It reads RSA keys and certificates up to ${KEY_SIZE >> 10} KB, and none that are encrypted or in OpenSSH form.`
+			);
+		}
+		const cut = left
+			? (
+					[
+						[left.numbers, 'number'],
+						[left.moduli, 'RSA key'],
+						[left.ciphertexts, 'ciphertext'],
+						[left.threes, 'set'],
+						[left.checks, 'check']
+					] as const
+				).filter(([count]) => count > 0)
+			: [];
+		if (cut.length > 0) {
+			notes.push(
+				`Trawl left ${listed(cut.map(([count, one]) => (one === 'set' ? `${some(count, one)} of three ciphertexts` : some(count, one))))} out of its RSA checks. It tries ${MODULI_TRIED} keys, ${CIPHERTEXTS_TRIED} ciphertexts for each exponent and ${THREES_TRIED} sets of three, with numbers up to 8,192 bits and ${NUMBERS_READ} to a list, and stops after ${RSA_TIME / 1000} seconds.`
 			);
 		}
 		return notes;

@@ -36,6 +36,10 @@ export type Recovery = {
 	message?: string;
 };
 
+/** The largest number worth working on, past any real key. A file can name one long enough to
+ *  keep a single modpow busy for an hour, and nothing stops a sync call part way. */
+export const RSA_LIMIT = 1n << 8192n;
+
 const ZERO = 0n;
 const ONE = 1n;
 const TWO = 2n;
@@ -109,39 +113,39 @@ export function modpow(base: bigint, exponent: bigint, modulus: bigint): bigint 
 	return result;
 }
 
-/** A big integer as the bytes it encodes, which is how RSA carries a message. */
-export function toBytes(value: bigint): string {
+/** The message a big integer carries, without PKCS #1 v1.5 padding where that is right. */
+export function messageBytes(value: bigint): Uint8Array<ArrayBuffer> {
 	let hex = value.toString(16);
 	if (hex.length % 2) hex = `0${hex}`;
 
-	const bytes: number[] = [];
-	for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
+	const bytes = Uint8Array.from({ length: hex.length / 2 }, (_, at) =>
+		parseInt(hex.slice(at * 2, at * 2 + 2), 16)
+	);
+	// 02, at least eight bytes that are not zero, then a zero. The zero before the 02 is lost
+	// from any number.
+	const end = bytes[0] === 2 ? bytes.indexOf(0) : -1;
+	return end > 8 ? bytes.slice(end + 1) : bytes;
+}
 
-	// Leading zeros and PKCS padding both sit in front of the message.
-	const start = bytes.findIndex((b) => b >= 0x20 && b < 0x7f);
-	const printable = start < 0 ? bytes : bytes.slice(start);
-
-	return printable.map((b) => String.fromCharCode(b)).join('');
+/** The same, one character to a byte. */
+export function toBytes(value: bigint): string {
+	return Array.from(messageBytes(value), (byte) => String.fromCharCode(byte)).join('');
 }
 
 /**
  * Reads whatever the challenge handed you.
  *
  * People paste these in every shape there is: `n = 1234`, `n: 0x4d2`, one per
- * line, or as a Python dict. Rather than demand a format, this looks for each
- * name and takes the number after it.
+ * line, or as a Python dict or JSON. Rather than demand a format, this looks for
+ * each name, in either case, and takes the number after it.
  */
 export function parse(text: string): Parameters {
 	const found: Parameters = {};
 
 	const read = (name: string, skip = 0): bigint | undefined => {
-		const pattern = new RegExp(`\\b${name}\\s*[=:]\\s*(0x[0-9a-fA-F]+|\\d+)`, 'g');
-		const matches = [...text.matchAll(pattern)];
-		const match = matches[skip];
-		if (!match) return undefined;
-
-		const raw = match[1];
-		return raw.startsWith('0x') ? BigInt(raw) : BigInt(raw);
+		const pattern = new RegExp(`\\b${name}["']?\\s*[=:]\\s*["']?(0x[0-9a-f]+|\\d+)`, 'gi');
+		const match = [...text.matchAll(pattern)][skip];
+		return match && BigInt(match[1]);
 	};
 
 	found.n = read('n');
@@ -211,7 +215,7 @@ const FERMAT_BUDGET_MS = 2_000;
  * so counting up from there finds them fast. Properly generated primes are
  * nowhere near, and this gives up.
  */
-export function fermat(found: Parameters): Recovery | null {
+export function fermat(found: Parameters, budget = FERMAT_BUDGET_MS): Recovery | null {
 	const { n, e } = found;
 	if (n === undefined || n <= ONE || !(n & ONE)) return null;
 
@@ -220,7 +224,7 @@ export function fermat(found: Parameters): Recovery | null {
 
 	const started = Date.now();
 	for (let round = 0; round < FERMAT_ROUNDS; round++) {
-		if (round % 256 === 0 && Date.now() - started > FERMAT_BUDGET_MS) return null;
+		if (Date.now() - started > budget) return null;
 
 		const b2 = a * a - n;
 		const b = isqrt(b2);
@@ -282,26 +286,19 @@ export function wiener(found: Parameters): Recovery | null {
 	const { n, e } = found;
 	if (n === undefined || e === undefined || e <= ONE) return null;
 
-	// Continued fraction expansion of e/n.
+	// Continued fraction expansion of e/n, each convergent built from the two before it.
 	let [a, b] = [e, n];
-	const quotients: bigint[] = [];
+	let [k, lastK] = [ONE, ZERO];
+	let [d, lastD] = [ZERO, ONE];
 
-	for (let depth = 0; depth < 256 && b !== ZERO; depth++) {
-		quotients.push(a / b);
+	while (b !== ZERO) {
+		const quotient = a / b;
 		[a, b] = [b, a % b];
-	}
+		[k, lastK] = [quotient * k + lastK, k];
+		[d, lastD] = [quotient * d + lastD, d];
 
-	for (let i = 0; i < quotients.length; i++) {
-		// The convergent, built from the quotients so far.
-		let numerator = ONE;
-		let denominator = ZERO;
-		for (let j = i; j >= 0; j--) {
-			[numerator, denominator] = [quotients[j] * numerator + denominator, numerator];
-		}
-
-		// e/n approximates k/d, so the numerator is k and the denominator is d.
-		const k = numerator;
-		const d = denominator;
+		// e/n approximates k/d. The attack reaches no d past a third of the fourth root of n.
+		if (d ** 4n > n << 8n) return null;
 		if (k === ZERO || d === ZERO) continue;
 
 		// If this d is right, phi comes out whole.
@@ -336,7 +333,7 @@ export function wiener(found: Parameters): Recovery | null {
 
 /** Factors already given, or a modulus small enough to divide out. */
 export function known(found: Parameters): Recovery | null {
-	const { n, e, p, q } = found;
+	const { n, e, c, d, p, q } = found;
 
 	if (p !== undefined && q !== undefined) {
 		return finish(
@@ -347,6 +344,17 @@ export function known(found: Parameters): Recovery | null {
 			e ?? 65537n,
 			found.c
 		);
+	}
+
+	if (n !== undefined && n > ONE && d !== undefined && c !== undefined) {
+		if (e === undefined || modpow(TWO, e * d, n) === TWO % n) {
+			return {
+				attack: 'Private exponent was given',
+				because: 'd was in the input, so nothing had to be broken',
+				d,
+				message: toBytes(modpow(c, d, n))
+			};
+		}
 	}
 
 	// A modulus small enough that trial division reaches its factors.
