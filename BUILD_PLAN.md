@@ -796,6 +796,71 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
        e = 3 get Hastad's attack. A result counts only when the root is exact and encrypts back.
        Keys over 64 KiB and numbers over 8,192 bits are refused before they are parsed as integers.
        At most 64 moduli, 16 ciphertexts to an exponent, 512 combinations and 10 seconds.
+       **Design** (2026-12-24, before code; one reviewer, two rounds, 21 findings, all taken).
+       - **A recovery is a made file,** as in step 2: it joins the list, says which files it came from,
+         is read by `analyse`, counts toward the 16 kept, and is never used to make more. With a
+         ciphertext it holds the message. With none, it is a short text of n, e, p, q and d.
+       - **Who does what.** `Combiner.pass` sends one `rsa` request after the joins and before the pairs, so
+         a set of pictures can't use up the 16 first. It holds every source of 256 KiB or less, 16 MiB
+         in all. `src/lib/analysis/rsa-set.ts` does the work in the worker, on the attacks in `rsa.ts`,
+         and stays in TypeScript for `BigInt`. The page reads no key and no number. The second pass
+         asks again only when it has a new source, and a recovery made once is not made twice.
+       - **What is read from a source.** (1) PEM blocks: `PUBLIC KEY`, `RSA PUBLIC KEY`, `PRIVATE KEY`,
+         `RSA PRIVATE KEY` and `CERTIFICATE`; the same five as bare DER. (2) Text that names numbers:
+         n, e, c, ct, ciphertext, d, p and q, in either case, quoted as in JSON or not, with an optional
+         number after the name (`n1`, `c_2`), or a list in brackets, decimal or 0x hex. (3) Otherwise, a
+         file as long as a modulus on hand, as it stands or after hex or base64, or a file that is one
+         integer. That is a loose ciphertext: it goes with every modulus larger than it, those of its
+         own byte length first. Loose ones count within the 16.
+       - **Reading text.** One pass forward over the text. A list ends at the next `]`, found with `indexOf`;
+         with none ahead, no later list is looked for. A number too long for 8,192 bits is refused by
+         its digits, before `BigInt` sees it.
+       - **DER.** A reader of nested lengths over one buffer: definite lengths only, each inside its
+         parent, no recursion past the fixed shapes above. `PUBLIC KEY`, `PRIVATE KEY` and `CERTIFICATE`
+         must carry the rsaEncryption identifier. The two PKCS #1 shapes have none, so without a PEM
+         header they need a modulus of 512 bits or more and an odd e between 1 and n. An integer is
+         positive and under 8,192 bits by value. A modulus is odd and at least 16 bits. Encrypted and
+         OpenSSH keys are not read, and the notes say so.
+       - **What goes with what.** Numbers with one suffix in one source belong together, lists by
+         position. One plain n, e and c in one source were already tried by the walk, so here they are
+         tried only with something from another source.
+       - **Order of attack,** cheapest first: key files, d, or p and q; a factor shared by two moduli;
+         the exact root of a ciphertext under a small e; Hastad; Wiener; and Fermat last. Wiener and
+         Fermat run on each modulus that has a ciphertext, loose ones included. A shared factor counts
+         only between moduli of 256 bits or more, and when it is at least a quarter as long as they are.
+       - **Changes in `rsa.ts`.** `wiener` builds its convergents as it goes and stops once the denominator
+         is longer than a quarter of n, in place of 256 steps, which miss a 700-bit d under a 4,096-bit
+         key. `fermat` looks at the clock every round, and takes 2 seconds or what is left, if less.
+         `known` uses a given d. `parse` reads names in either case and in quotes, and `toBytes` takes off
+         right PKCS #1 v1.5 padding or the zeros in front, and nothing else. It drops everything up to
+         the first printable byte today, which spoils a PNG. The walk and the Peel tool gain all of this.
+       - **Hastad.** Three ciphertexts under e = 3 whose moduli are pairwise coprime and which are not all
+         equal: joined by the remainder theorem, then the exact cube root, which must be over 1.
+         16 ciphertexts make 560 threes, so the last 48 are left out and counted.
+         A loose ciphertext joins in only when the number in its file name is that of one key alone.
+       - **When a result counts.** Each test applies when its numbers are there: p times q is n and they
+         differ; a private exponent takes 2 back to itself through e; and a message raised to e gives its
+         ciphertext, under every modulus used. The message of a loose ciphertext, or of a d with no e,
+         must also have right PKCS #1 v1.5 padding, which is removed, or be at least
+         85% printable, a known file, or hold a flag. OAEP is left out.
+       - **Limits.** The numbers above, each checked before the arithmetic it bounds, with the 10 seconds looked at
+         between operations and covering both passes. The largest single operation, a private exponent
+         of 8,192 bits, took 0.4 s here. A repeated modulus counts once. A pairing
+         the clock left untried is counted in the notes. What a limit or a refused key
+         left out is counted in the notes, and so is a source over 256 KiB whose first bytes are a PEM
+         header or a named number.
+       - **Done when.** Fixtures: a private key beside a padded ciphertext, raw, hex, base64 and one integer; a
+         public key with close primes beside one, and one with a small d; a public key with e = 3 beside
+         an unpadded one; a message that is a PNG; n, d and c with no e; one JSON file with a small d; three
+         keys and three raw ciphertexts numbered alike; two certificates that share a prime, with and without
+         a ciphertext; three `n, e, c` files under e = 3; the same three in one file as lists, as numbered
+         names and as JSON; all of them inside a ZIP, and in either drop order. Nothing made from
+         unrelated keys, an EC key, an ECDSA signature, small numbers named n that share a factor, one key
+         given twice, a modulus that is a square, a ciphertext of the wrong length, or three ciphertexts
+         under two moduli. Malformed: a length past the end, an indefinite length, an integer over the
+         limit, zero and even moduli, and 256 KiB each of `n` and spaces, of unclosed `n=[` and of digits
+         and commas in a list, none of which may hold the worker. Each limit is hit once and named in the
+         notes. The benchmark loses no row.
      - **Step 4, hives together.** SYSTEM, SOFTWARE and NTUSER in one set make one USB timeline. At
        most 8 hives, each under its own reader's limits, 2,000 rows and 10 seconds.
      - Whatever a limit leaves out is said on the page. Each has fixtures that work, that must not, that hit a limit, that arrive in another order
