@@ -869,6 +869,41 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
          notes. The benchmark loses no row.
      - **Step 4, hives together.** SYSTEM, SOFTWARE and NTUSER in one set make one USB timeline. At
        most 8 hives, each under its own reader's limits, 2,000 rows and 10 seconds.
+       - **What it adds.** No single hive says which user opened a stick. SYSTEM ties a volume ID to a
+         device, and NTUSER.DAT keeps the volume IDs a user opened, each with a time. SOFTWARE keeps
+         the name a volume was given. The timeline joins the three on the device's serial.
+       - **What Rust reads more of,** in `registry.rs`, reported for a single hive too. From SYSTEM,
+         `MountedDevices`: values named `\??\Volume{id}` or `\DosDevices\X:` whose data is UTF-16 text
+         naming a `USBSTOR` device, read raw up to 1,024 bytes, since a value's data is only a preview
+         today. From a user's hive, the `MountPoints2` keys named `{id}`. From SOFTWARE,
+         `Microsoft\Windows Portable Devices\Devices`: the keys that name a `USBSTOR` device, with
+         their `FriendlyName`. At most 4,096 of each, and what is past that is counted.
+       - **Who does what.** The combiner sends every source whose first bytes are `regf`, up to 8 and
+         64 MB each, in one `hives` request, after the RSA step and only when a new hive has arrived.
+         Two are needed. The worker reads each with `registry_hive`, checks the clock between hives, and
+         a pure function in `src/lib/analysis/usb-timeline.ts` joins the reports. A hive that will not
+         read is counted and leaves the others.
+       - **How devices match.** By serial, ignoring case and one ending `&` and digit, which `USBSTOR`
+         adds and `USB` does not. A serial Windows made up names a port on one machine, so it matches
+         only through one SYSTEM hive. A volume ID that two SYSTEM hives give to different devices is
+         tied to neither.
+       - **What is made.** One text file, `USB timeline`, made from the hives it used, and only where a
+         device or a volume is in two of them. It joins the list like any made file, so it is searched
+         for flags, saved and written up. A row is a time, what was written then, the device, its serial,
+         the volume's letter or name, and the hive's file name. Rows run oldest first, and those with no
+         time come last. Each says that a key was written, never that a stick was plugged in, for the
+         reason `registry.rs` gives. A tab or line break inside a name is shown as a space.
+       - **When a later hive arrives,** from an archive opened with a key, the timeline is made again and
+         takes the place of the first in the notes, which say the newer one holds more.
+       - **Not in this step.** The install, arrival and removal times under a device's `Properties` key,
+         `setupapi.dev.log`, and transaction logs.
+       - **Done when.** Fixtures built in Rust's test builder and written out for the page tests: the
+         three hives of one machine in either order and inside one ZIP; a volume ID tied to a stick and
+         to a user; a serial in different case; two users. Nothing made from: one hive, two hives with no
+         device in common, one hive given twice, two machines that share only a made-up serial, a SAM
+         beside a SYSTEM. Malformed: a truncated hive beside a good pair, `MountedDevices` data of odd
+         length, empty, over 1,024 bytes and with no `#`. Each limit hit once and named in the notes. A
+         flag in a volume name is found. Benchmark loses no row.
      - Whatever a limit leaves out is said on the page. Each has fixtures that work, that must not, that hit a limit, that arrive in another order
        and that are malformed.
    - **Links.** A link between two files is shown only where a key, a check or a join used both.
