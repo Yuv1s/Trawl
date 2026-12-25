@@ -287,6 +287,49 @@ fn decode_expands_a_palette_with_transparency() {
     assert_eq!(&rgba[12..16], &[0x00, 0xff, 0x00, 0x80]);
 }
 
+/// One colour of a greyscale or RGB image can stand for transparent.
+#[test]
+fn a_colour_key_makes_only_its_own_colour_transparent() {
+    // Bit depth, colour type, key, one row of four pixels, and each pixel's alpha.
+    type Case = (u8, u8, &'static [u8], &'static [u8], [u8; 4]);
+    let cases: [Case; 11] = [
+        (8, 0, &[0, 7], &[7, 8, 7, 0], [0, 255, 0, 255]),
+        (2, 0, &[0, 1], &[0b0111_0100], [0, 255, 0, 255]),
+        // Only the low bits count below 16 bits a sample.
+        (2, 0, &[9, 0b1101], &[0b0111_0100], [0, 255, 0, 255]),
+        (1, 0, &[0, 1], &[0b1010_0000], [0, 255, 0, 255]),
+        (4, 0, &[0, 0xa], &[0xab, 0xa0], [0, 255, 0, 255]),
+        (8, 0, &[9, 7], &[7, 8, 7, 0], [0, 255, 0, 255]),
+        // The same high byte is not the same sample.
+        (16, 0, &[5, 1], &[5, 1, 5, 2, 5, 1, 1, 5], [0, 255, 0, 255]),
+        (8, 2, &[0, 1, 0, 2, 0, 3], &[1, 2, 3, 1, 2, 4, 1, 9, 3, 1, 2, 3], [0, 255, 255, 0]),
+        (
+            16,
+            2,
+            &[1, 1, 2, 2, 3, 3],
+            &[1, 1, 2, 2, 3, 3, 1, 1, 2, 2, 3, 4, 1, 0, 2, 2, 3, 3, 1, 1, 2, 2, 3, 3],
+            [0, 255, 255, 0],
+        ),
+        // Too short or too long to name a colour.
+        (8, 0, &[0, 7, 0], &[7, 7, 7, 7], [255; 4]),
+        (8, 2, &[0, 1, 0, 2], &[1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3], [255; 4]),
+    ];
+
+    for (depth, kind, key, row, alphas) in cases {
+        let file = png(4, 1, depth, kind, &[chunk(b"tRNS", key)]);
+        let plain = png(4, 1, depth, kind, &[]);
+        let inflated = filter_rows(row, row.len(), 1, 1, 0);
+
+        let rgba = decode(&file, &inflated).unwrap();
+        let opaque = decode(&plain, &inflated).unwrap();
+        for (x, alpha) in alphas.into_iter().enumerate() {
+            assert_eq!(rgba[x * 4 + 3], alpha, "pixel {x}, depth {depth}, type {kind}, key {key:?}");
+            assert_eq!(rgba[x * 4..x * 4 + 3], opaque[x * 4..x * 4 + 3], "the colour is kept");
+        }
+        assert_eq!(decode_available(&file, &inflated).unwrap(), (rgba, 1));
+    }
+}
+
 #[test]
 fn decode_unpacks_sub_byte_grayscale() {
     let file = png(8, 1, 1, 0, &[]);

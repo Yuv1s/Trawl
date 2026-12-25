@@ -932,9 +932,9 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    - zero-width characters and trailing whitespace hiding text
    - tar, bzip2 and xz opened like ZIP entries, with bzip2 and xz written out the way inflate is;
      7z and RAR stay detected only
-   - the PNG colour-key `tRNS` gap: for colour types 0 and 2, `write_pixel` in
-     `trawl-core/src/png.rs` sets alpha to 255 on every pixel, where a pixel matching the key
-     should get alpha 0
+   - done: the PNG colour-key `tRNS` gap. For colour types 0 and 2 a pixel matching the key now
+     decodes to alpha 0. The planes and the sweep read only red, green and blue there, so nothing
+     on screen changes
 
 ### Later
 

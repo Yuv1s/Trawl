@@ -432,6 +432,27 @@ fn packed_sample(row: &[u8], index: usize, bit_depth: u8) -> u8 {
     ((raw as u16 * 255) / max) as u8
 }
 
+/// Whether a greyscale or RGB pixel is the one colour `tRNS` makes transparent.
+///
+/// The key holds two bytes a channel. It is compared at the depth the file stores, since
+/// two 16-bit samples can share the high byte that reaches the RGBA buffer.
+fn is_colour_key(row: &[u8], x: usize, header: &Header, key: &[u8]) -> bool {
+    let channels = header.channels_unchecked();
+    if key.len() != channels * 2 {
+        return false;
+    }
+
+    (0..channels).all(|channel| {
+        let at = x * channels + channel;
+        let wanted = &key[channel * 2..channel * 2 + 2];
+        match header.bit_depth {
+            16 => row[at * 2..at * 2 + 2] == *wanted,
+            8 => row[at] == wanted[1],
+            depth => packed_sample(row, x, depth) == packed_sample(&[wanted[1] << (8 - depth)], 0, depth),
+        }
+    })
+}
+
 /// Writes one pixel of a row into the RGBA buffer.
 ///
 /// At 16 bits per sample the high byte is taken, which is the standard reduction
@@ -460,13 +481,13 @@ fn write_pixel(
             rgba[out] = value;
             rgba[out + 1] = value;
             rgba[out + 2] = value;
-            rgba[out + 3] = 255;
+            rgba[out + 3] = if is_colour_key(row, x, header, transparency) { 0 } else { 255 };
         }
         2 => {
             for c in 0..3 {
                 rgba[out + c] = sample(c);
             }
-            rgba[out + 3] = 255;
+            rgba[out + 3] = if is_colour_key(row, x, header, transparency) { 0 } else { 255 };
         }
         3 => {
             let per_byte = 8 / header.bit_depth as usize;
