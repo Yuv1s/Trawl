@@ -463,6 +463,64 @@ pub fn inflate(data: &[u8], wrapper: Wrapper, limit: usize) -> Inflated {
     found
 }
 
+/// The deflate stream after a gzip header, or nothing when the header is cut short.
+fn gzip_body(data: &[u8]) -> Option<&[u8]> {
+    let flags = *data.get(3)?;
+    let mut rest = data.get(10..)?;
+    if flags & 4 != 0 {
+        let length = u16::from_le_bytes(*rest.first_chunk()?) as usize;
+        rest = rest.get(2 + length..)?;
+    }
+    // A name, then a comment.
+    for flag in [8, 16] {
+        if flags & flag != 0 {
+            rest = &rest[rest.iter().position(|&b| b == 0)? + 1..];
+        }
+    }
+    if flags & 2 != 0 { rest.get(2..) } else { Some(rest) }
+}
+
+/// Most members read from one gzip file. Each one gets [`MAX_DYNAMIC_BLOCKS`] of its own.
+const MAX_MEMBERS: usize = 4096;
+
+/// Unpacks a gzip file, which can be several one after another, up to `limit` bytes of output.
+pub fn gunzip(data: &[u8], limit: usize) -> Inflated {
+    let mut found = Inflated::default();
+    let mut rest = data;
+    for _ in 0..MAX_MEMBERS {
+        let Some(body) = gzip_body(rest) else {
+            found.error = Some("the gzip header is cut short".to_string());
+            return found;
+        };
+        let mut member = inflate(body, Wrapper::Raw, limit - found.output.len());
+        let mut end = [0; 8];
+        end[..4].copy_from_slice(&crate::png::crc_of(&member.output).to_le_bytes());
+        end[4..].copy_from_slice(&(member.output.len() as u32).to_le_bytes());
+        found.output.append(&mut member.output);
+        if member.error.is_some() || member.capped {
+            found.error = member.error.or(found.error);
+            found.capped = member.capped;
+            return found;
+        }
+
+        let Some((stored, after)) = body[body.len() - member.trailing..].split_first_chunk::<8>() else {
+            found.error = Some("the stream ends before its checksum".to_string());
+            return found;
+        };
+        if *stored != end {
+            found.error = Some("the checksum or length at its end does not match the data".to_string());
+        }
+        rest = after;
+        if !rest.starts_with(b"\x1f\x8b\x08") {
+            // A tape's last block is filled up with zeros.
+            found.trailing = if rest.iter().all(|&b| b == 0) { 0 } else { rest.len() };
+            return found;
+        }
+    }
+    found.error = Some(format!("only its first {MAX_MEMBERS} parts were read"));
+    found
+}
+
 /// An unpacked stream and what was wrong with it, laid out by [`pack`].
 pub fn packed(found: Inflated) -> Vec<u8> {
     let mut meta = String::from("{");

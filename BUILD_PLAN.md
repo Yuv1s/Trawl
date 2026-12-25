@@ -931,8 +931,10 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      bits, so the LSB sweep stays off for these
    - done: zero-width characters, Unicode tags, variation selectors and trailing whitespace hiding
      text, in a file or a paste. Still unread: stegsnow with `-C` or a password, and UTF-16 files
-   - tar, bzip2 and xz opened like ZIP entries, with bzip2 and xz written out the way inflate is;
-     7z and RAR stay detected only
+   - done: gzip, bzip2, xz and tar opened, with bzip2 and xz written out the way inflate is, and
+     ZIP entries packed with either. A packed file gives its first 32 MB. Still unread: xz filters
+     other than LZMA2, encrypted ZIP entries over bzip2 or xz, and bzip2 or xz in a paste. 7z and
+     RAR stay detected only
    - done: the PNG colour-key `tRNS` gap. For colour types 0 and 2 a pixel matching the key now
      decodes to alpha 0. The planes and the sweep read only red, green and blue there, so nothing
      on screen changes

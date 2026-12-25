@@ -9,6 +9,7 @@ pub mod aes;
 pub mod binary;
 pub mod bmp;
 pub mod bytes;
+pub mod bzip2;
 pub mod combine;
 pub mod cuttlefish;
 pub mod elf;
@@ -30,7 +31,9 @@ pub mod registry;
 pub mod spectrogram;
 pub mod sqlite;
 pub mod survey;
+pub mod tar;
 pub mod wav;
+pub mod xz;
 pub mod zip;
 pub mod zip_lock;
 
@@ -217,6 +220,24 @@ pub fn inflate_stream(data: &[u8], wrapper: &str, limit: usize) -> Vec<u8> {
         inflate::Wrapper::Raw
     };
     inflate::packed(inflate::inflate(data, wrapper, limit))
+}
+
+/// What a gzip, bzip2 or xz file holds, packed like [`inflate_stream`].
+///
+/// @param format the format's name, as a signature or a ZIP's method has it
+#[wasm_bindgen]
+pub fn unpack_stream(data: &[u8], format: &str, limit: usize) -> Vec<u8> {
+    inflate::packed(match format {
+        "gzip stream" => inflate::gunzip(data, limit),
+        "bzip2 stream" | "bzip2" => bzip2::unpack(data, limit),
+        _ => xz::unpack(data, limit),
+    })
+}
+
+/// The files in a tar archive, as JSON: a name, an offset and a size for each.
+#[wasm_bindgen]
+pub fn tar_entries(data: &[u8]) -> String {
+    tar::json(data)
 }
 
 /// A PDF stream with its filter chain undone, packed like [`inflate_stream`].

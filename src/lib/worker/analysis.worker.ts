@@ -35,6 +35,8 @@ import init, {
 	registry_hive,
 	sqlite_database,
 	sqlite_blob,
+	tar_entries,
+	unpack_stream,
 	pcap_capture,
 	pcap_stream,
 	gif_frame_analysis
@@ -123,6 +125,9 @@ const INFLATE_WORK_LIMIT = 128 << 20;
 const INFLATE_KEPT_LIMIT = 16 << 20;
 /** The most one stream gives, so one bomb cannot take what the rest of the file gets. */
 const STREAM_LIMIT = 16 << 20;
+/** What a gzip, bzip2 or xz file gives, which is often a tar of everything: half what the walk
+ *  holds, so the files in it have the other half. */
+const PACKED_LIMIT = 32 << 20;
 /** Charged for opening a stream however little came out, so thousands of empty ones spend
  *  this budget as well. It leaves room for some thirty thousand of them. */
 const STREAM_FLOOR = 4096;
@@ -487,7 +492,7 @@ function whyNotOpened(entry: ZipEntry, fileLength: number): string | null {
 		}
 		return entry.dataOffset < fileLength ? ENCRYPTED : 'encrypted, with its data cut off';
 	}
-	if (!readableMethod(entry.method) && !readableMethod(entry.localMethod)) {
+	if (![entry.method, entry.localMethod].some((said) => readableMethod(said) || unpackable(said))) {
 		return `${entry.method} compression, which Trawl does not read`;
 	}
 	if (entry.dataOffset >= fileLength && (entry.readLength ?? 0) > 0) {
@@ -496,14 +501,19 @@ function whyNotOpened(entry: ZipEntry, fileLength: number): string | null {
 	return null;
 }
 
+/** The methods an encrypted entry can be opened over too. */
 function readableMethod(method: string | null | undefined): boolean {
 	return method === 'stored' || method === 'deflate';
+}
+
+function unpackable(method: string | null | undefined): boolean {
+	return method === 'bzip2' || method === 'XZ';
 }
 
 /**
  * An entry's content, by whichever method was claimed that can be read.
  *
- * Where the two descriptions disagree, a deflate stream that reads cleanly settles it,
+ * Where the two descriptions disagree, a packed stream that reads cleanly settles it,
  * since stored bytes almost never pass for one, and a reader taking the other's word
  * would come away with noise.
  */
@@ -512,10 +522,17 @@ function readEntry(bytes: Uint8Array, entry: ZipEntry, limit: number): Opened {
 	const data = bytes.subarray(start, start + (entry.readLength ?? entry.compressed));
 	const said = [entry.method, entry.localMethod];
 
-	if (said.includes('deflate')) {
-		const found = inflate(data, 'raw', limit);
-		if (!found.error || !said.includes('stored')) return found;
+	let broken: Opened | null = null;
+	for (const method of said) {
+		if (method !== 'deflate' && !unpackable(method)) continue;
+		const found =
+			method === 'deflate'
+				? inflate(data, 'raw', limit)
+				: unpackOpened(unpack_stream(data, method!, limit));
+		if (!found.error) return found;
+		broken ??= found;
 	}
+	if (broken && !said.includes('stored')) return broken;
 	return {
 		output: data.subarray(0, limit),
 		error: null,
@@ -1393,6 +1410,32 @@ class Walk {
 		return { bytes: output, damage };
 	}
 
+	/** What a gzip, bzip2 or xz file unpacks to. One carved out runs on into what followed it. */
+	private unpack(
+		bytes: Uint8Array,
+		format: string,
+		carved: boolean,
+		read: (readonly [number, number])[]
+	): Opening {
+		if (this.inflate.spent) {
+			this.capped = true;
+			return { status: 'skipped', reason: NOT_OPENED };
+		}
+		const room = RECURSION_AGGREGATE_LIMIT - this.expandedBytes;
+		if (room <= 0) {
+			this.capped = true;
+			return { status: 'skipped', reason: BUDGET_SPENT };
+		}
+		const found = unpackOpened(unpack_stream(bytes, format, Math.min(PACKED_LIMIT, room)));
+		this.inflate.charge(found.output.length);
+		if (found.capped) this.capped = true;
+		else if (!found.error) read.push([0, bytes.length - found.trailing]);
+		if (found.output.length === 0) {
+			return found.error ? { status: 'error', reason: found.error } : null;
+		}
+		return { bytes: found.output, damage: damageOf(carved ? { ...found, trailing: 0 } : found) };
+	}
+
 	/**
 	 * The streams a file at `depth` leads to, extracted now, since what they come from is let go
 	 * before their turn. Signatures first, then the longest readable runs; past 16, listed only.
@@ -1545,8 +1588,18 @@ class Walk {
 			([name, content]) =>
 				this.offer(parent, origin, name, content, typeof content !== 'string') ?? []
 		);
+		const packed = survey.format !== null && PACKED_FORMATS.includes(survey.format);
+		const files: { name: string; offset: number; size: number }[] =
+			survey.format === 'tar archive' ? JSON.parse(tar_entries(bytes)) : [];
+		// A ZIP the tar holds is opened as one of its files, so its entries are not this file's too.
+		// Its directory counts from its own start, so where the ZIP ends says which file it is in.
+		const inFile = spansHolding(files.map(({ offset, size }) => [offset, offset + size]));
+		const zipEnd = bytes.length - (zip?.trailing ?? 0) - 1;
+		const zipped = (zip?.entries ?? []).filter(
+			(entry) => !inFile(entry.undeclared ? entry.offset : zipEnd, 1)
+		);
 		if (parent.depth >= RECURSION_MAX_DEPTH) {
-			if (embedded.length > 0 || (zip?.entries.length ?? 0) > 0) {
+			if (embedded.length + files.length + zipped.length > 0 || packed) {
 				this.capped = true;
 				this.depthReached = true;
 			}
@@ -1558,7 +1611,7 @@ class Walk {
 		/** The stretches of this file that an entry read to its end, with nothing left over. */
 		const read: (readonly [number, number])[] = [];
 		const entries: NodeItem[] = [];
-		for (const entry of zip?.entries ?? []) {
+		for (const entry of zipped) {
 			const why = whyNotOpened(entry, bytes.length) ?? undefined;
 			const refused = why === ENCRYPTED ? undefined : why;
 			if (!why && (entry.readLength ?? entry.compressed) === 0) continue;
@@ -1576,19 +1629,45 @@ class Walk {
 			if (why === ENCRYPTED) item.lock = this.entryLock(bytes, entry, item);
 			entries.push(item);
 		}
+		const archived = { kind: 'node', parent, origin, source: 'archive' } as const;
+		if (packed) {
+			entries.push({
+				...archived,
+				name: cut(unpackedName(from), NAME_LENGTH),
+				offset: 0,
+				size: bytes.length,
+				open: () => this.unpack(bytes, survey.format!, parent.source === 'carved', read)
+			});
+		}
+		for (const { name, offset, size } of files) {
+			entries.push({
+				...archived,
+				name: cut(name, NAME_LENGTH),
+				offset,
+				size,
+				open: () => {
+					read.push([offset, offset + size]);
+					const held = bytes.subarray(offset, offset + size);
+					const damage = held.length < size ? 'the archive ends before this file does' : null;
+					return held.length > 0 ? { bytes: held, damage } : { status: 'error', reason: damage! };
+				}
+			});
+		}
 
 		// A signature inside something this archive already read was read when that was, and the
 		// signature at each of its own headers is only the archive itself again. A span a stream
 		// never reached proves nothing: broken or short deflate can claim to cover any bytes. So
 		// one inside what an entry claims waits until the entries have been read.
-		const headers = new Set(zip?.entries.map((entry) => entry.offset));
-		const claimed = spansHolding(
-			(zip?.entries ?? []).flatMap((entry) =>
+		const headers = new Set(zipped.map((entry) => entry.offset));
+		const claimed = spansHolding([
+			...(packed ? [[0, bytes.length] as const] : []),
+			...files.map(({ offset, size }) => [offset, offset + size] as const),
+			...zipped.flatMap((entry) =>
 				entry.dataOffset === null
 					? []
 					: [[entry.dataOffset, entry.dataOffset + (entry.readLength ?? entry.compressed)] as const]
 			)
-		);
+		]);
 		let inEntry: ReturnType<typeof spansHolding> | null = null;
 		const carved: NodeItem[] = [];
 		const later: NodeItem[] = [];
@@ -1755,8 +1834,17 @@ function heldLeads(
 	return leads;
 }
 
+const PACKED_FORMATS = ['gzip stream', 'bzip2 stream', 'xz stream'];
+
+/** The name `gunzip` and its like would give what comes out. */
+function unpackedName(name: string): string {
+	const shorter = name.replace(/\.t(gz|bz2?|xz)$/i, '.tar').replace(/(?<=.)\.(gz|bz2|xz)$/i, '');
+	return shorter === name ? `${name}, unpacked` : shorter;
+}
+
 function canRecurse(label: string): boolean {
 	return [
+		...PACKED_FORMATS,
 		'PNG image',
 		'BMP image',
 		'GIF image',
@@ -1858,6 +1946,9 @@ function spansHolding(
 	stretches: (readonly [number, number])[]
 ): (offset: number, length: number) => boolean {
 	const spans = [...stretches].sort((a, b) => a[0] - b[0]);
+	let furthest = 0;
+	// A long one can hold several that start after it.
+	const ends = spans.map(([, end]) => (furthest = Math.max(furthest, end)));
 
 	return (offset, length) => {
 		let low = 0;
@@ -1867,7 +1958,7 @@ function spansHolding(
 			if (spans[middle][0] <= offset) low = middle + 1;
 			else high = middle;
 		}
-		return low > 0 && offset + length <= spans[low - 1][1];
+		return low > 0 && offset + length <= ends[low - 1];
 	};
 }
 

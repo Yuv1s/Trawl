@@ -50,6 +50,7 @@
 		'ZIP archive': 'zip',
 		'gzip stream': 'gz',
 		'bzip2 stream': 'bz2',
+		'xz stream': 'xz',
 		'7-Zip archive': '7z',
 		'RAR archive': 'rar',
 		'PDF document': 'pdf',

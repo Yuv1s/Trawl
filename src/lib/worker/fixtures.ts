@@ -36,7 +36,7 @@ export function noise(length: number, seed = 1): Uint8Array<ArrayBuffer> {
 export type Put = {
 	name: string;
 	data: Uint8Array;
-	method?: 0 | 8 | 99;
+	method?: 0 | 8 | 12 | 95 | 99;
 	flags?: number;
 	crc?: number;
 	extra?: Uint8Array;

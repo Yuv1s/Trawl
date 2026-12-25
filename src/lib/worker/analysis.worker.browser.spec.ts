@@ -1710,6 +1710,91 @@ describe('a file built to get in the way', () => {
 			.map((digit) => '\u200c\u200d\u202c\ufeff'[Number(digit)])
 			.join('')} is fine today.`;
 
+	// One tar, which Python wrote and then packed two ways: a note, a flag and a PNG.
+	const TAR_XZ =
+		'/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ASFdADIbyI5009ugDJ3T14+2qRnsOLhZvTbCjPGvuND3x5rhNOLX22gesINdoB2ZPxekBcBUIpsT+ezoIMvyUhp5LyxDiTzoJxvBwpKu/38Q+Kx+Ke+QZd0UZ+ZJlPMSBywbWkgAcrDiYt+cQSm1KPmE9KzH5gSxhtpAqT2krnPJOzCYI2zOAkNYQlqV275GRHQfMqa1zrdNXdXX3Rj3HBxoPWHUsjw3xIh3RqSAfnGZfek5Zb8yQ3V1FEcuh2d81ay8cIwE28dV2GthphGmsgikCJ36QbvYyiP4A2vEV1WAJiNX7SMsd8q+6Wtb/pQiEL6/qXoj0Lw92fB7kVFwKNzjLwLOg8K5AnZNo/e+y+BW5rjF2NJrxeH/mVGePebb87wtOgAAAAAASGfMsGP5izwAAb0CgFAAAJ0fJJ6xxGf7AgAAAAAEWVo=';
+	const TAR_BZ2 =
+		'QlpoOTFBWSZTWceYnY8AAPL/9//WADBAgf+C9vV8AP/n3soQIEAFACFIAEABASAICDAA+JoaSZI0DIAAAaAAMgNNDQAA0GqnqMJjUDTEYmgADIDTQyAAANASSiIxpD1MT1NMmTIwE2kNGARkDQ0YTJLennfc9YFuBgZ9Mkj57ntkV5BxMAkcrFKmUnwYlMwDtNnYAfUYAVya46hQsD+jnx0aMaFtMDi4K/tHiPba/b/R+GyaAsqWAngYBGHC3ZEBEKIqtNcY3XzmBjp0yOuUpND4kkBMnHJOb3q1WEjGcyMqrtKY2tnlpRYxeG1+CANziBFHQctxDut8b+UAwB3hhjo66+ievVFDJ7UBXEl7IgVeJHPhbBzCS4VKREwApc4TRiAkqgAadCBeCYFJBk9IfQPx01h+2SHsddVR227NeNmIgB/F3JFOFCQx5idjwA==';
+	const unbase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+	const IN_TAR = 'flag{inside_a_tarball}';
+	const tarFile = (name: string, data: Uint8Array) => {
+		const head = new Uint8Array(512);
+		head.set(ascii(name));
+		head.set(ascii(data.length.toString(8).padStart(11, '0')), 124);
+		head.fill(32, 148, 156);
+		const sum = head.reduce((total, byte) => total + byte, 0);
+		head.set(ascii(`${sum.toString(8).padStart(6, '0')}\0 `), 148);
+		return concat(head, data, new Uint8Array(1024 + ((512 - (data.length % 512)) % 512)));
+	};
+
+	it.each([
+		['handout.tar.xz', TAR_XZ],
+		['handout.tbz2', TAR_BZ2]
+	])('opens %s down to the files in it', async (name, packed) => {
+		const bytes = unbase64(packed).buffer;
+		const response = await send({ kind: 'analyse', id: 1, name, bytes, flagTags: 'flag' });
+		if (response.status !== 'ok') throw new Error(`analysis failed: ${JSON.stringify(response)}`);
+
+		const [tar, ...others] = response.nested?.roots ?? [];
+		expect(others).toEqual([]);
+		expect(tar).toMatchObject({ name: 'handout.tar', source: 'archive', status: 'analysed' });
+		// The PNG's own signature in the tar is the same file, so it is not listed again.
+		expect(tar.children.map((child) => `${child.name} ${child.status}`)).toEqual([
+			'docs/readme.txt analysed',
+			'docs/flag.txt analysed',
+			'docs/café.png analysed'
+		]);
+		expect(tar.damage).toBeUndefined();
+		expect(tar.children[1].findings).toContainEqual(
+			expect.objectContaining({ text: IN_TAR, origin: 'handout.tar / docs/flag.txt' })
+		);
+	});
+
+	it('opens ZIP entries packed with bzip2 and xz', async () => {
+		const response = await analyse(
+			zipFile([
+				{ name: 'a.tar', data: unbase64(TAR_BZ2), method: 12, size: 10240 },
+				{ name: 'b.tar', data: unbase64(TAR_XZ).subarray(0, -40), method: 95, size: 10240 }
+			])
+		);
+
+		const [first, second] = response.zip?.entries ?? [];
+		expect(first).toMatchObject({ method: 'bzip2', flags: [IN_TAR] });
+		expect(first.readError).toBeUndefined();
+		expect(second).toMatchObject({ method: 'XZ', readError: 'the stream is cut short' });
+		expect(allFindings(response.nested?.roots ?? [])).toContain(IN_TAR);
+	});
+
+	it('lists a ZIP held in a tar once, under the tar', async () => {
+		const zip = zipFile([{ name: 'flag.txt', data: ascii(REAL) }]);
+		const response = await analyse(tarFile('inner.zip', zip));
+
+		const [inner, ...others] = response.nested?.roots ?? [];
+		expect(others).toEqual([]);
+		expect(inner).toMatchObject({ name: 'inner.zip', source: 'archive', status: 'analysed' });
+		expect(inner.children.map((child) => child.name)).toEqual(['flag.txt']);
+	});
+
+	it('opens a gzip file, and says when something follows it', async () => {
+		const response = await analyse(concat(await deflated(ascii(REAL), 'gzip'), ascii('more')));
+
+		expect(response.nested?.roots).toMatchObject([
+			{ source: 'archive', size: REAL.length, damage: '4 bytes follow the end of the stream' }
+		]);
+		expect(allFindings(response.nested?.roots ?? [])).toContain(REAL);
+	});
+
+	it('opens a gzip stream carved out of another file, whatever follows it', async () => {
+		const packed = await deflated(ascii(REAL), 'gzip');
+		const response = await analyse(concat(lsbPng('nothing'), packed, ascii('more')));
+
+		const carved = response.nested?.roots.find((node) => node.format === 'gzip stream');
+		expect(carved).toMatchObject({ source: 'carved', status: 'analysed' });
+		expect(carved?.children).toMatchObject([{ name: 'gzip stream, unpacked', status: 'analysed' }]);
+		expect(carved?.children[0].damage).toBeUndefined();
+		expect(allFindings(carved ? [carved] : [])).toContain(REAL);
+	});
+
 	it('follows a message hidden in the unseen characters of a file', async () => {
 		const response = await analyse(new TextEncoder().encode(unseen(btoa(REAL))));
 		const hidden = response.nested?.roots.find((node) => node.source === 'hidden');

@@ -528,7 +528,7 @@ const fn signature(
     }
 }
 
-const SIGNATURES: [Signature; 19] = [
+const SIGNATURES: [Signature; 20] = [
     signature(b"\x89PNG\r\n\x1a\n", "PNG image", always, Some(always)),
     signature(b"\xff\xd8\xff", "JPEG image", jpeg_opening, Some(jpeg_segment)),
     signature(b"GIF8", "GIF image", gif_version, Some(gif_version)),
@@ -536,6 +536,7 @@ const SIGNATURES: [Signature; 19] = [
     signature(b"PK\x03\x04", "ZIP archive", always, Some(always)),
     signature(b"\x1f\x8b", "gzip stream", gzip_flags, Some(gzip_flags)),
     signature(b"BZh", "bzip2 stream", bzip_level, Some(bzip_level)),
+    signature(b"\xfd7zXZ\0", "xz stream", always, Some(always)),
     signature(b"7z\xbc\xaf\x27\x1c", "7-Zip archive", always, Some(always)),
     signature(b"Rar!\x1a\x07", "RAR archive", always, Some(always)),
     signature(b"%PDF", "PDF document", always, Some(always)),
@@ -559,6 +560,8 @@ pub fn identify(data: &[u8]) -> Option<&'static str> {
         .iter()
         .find(|signature| data.starts_with(signature.magic) && (signature.opening)(data, 0))
         .map(|signature| signature.label)
+        // A tar opens with a file's name, so only the header's checksum tells.
+        .or_else(|| crate::tar::is_header(data).then_some("tar archive"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

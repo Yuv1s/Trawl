@@ -307,7 +307,7 @@ or on your own machine for Remora's scanner.
 
 - [ ] USB keyboard and mouse captures in pcaps: the keystrokes typed back out
       and the mouse's path drawn
-- [ ] tar, bzip2 and xz, opened the way a ZIP is
+- [x] gzip, bzip2, xz and tar files unpacked, and every file in them read
 
 ### Mantis
 

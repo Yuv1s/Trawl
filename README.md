@@ -55,6 +55,8 @@ their own software does and then looks at what that software skips:
   any disagreement is reported. Each entry is unpacked and scanned where it sits. A
   locked entry is tried with the passwords written elsewhere in the same file, and so
   is anything that looks enciphered. Trawl doesn't guess passwords.
+- gzip, bzip2, xz and tar files are unpacked and every file in them is read too, however
+  they are nested. RAR and 7-Zip files are recognised but not opened.
 - PDFs are searched for every object, then compared with the cross-reference table,
   which shows up leftovers from an earlier revision. Compressed streams get inflated
   and scanned.

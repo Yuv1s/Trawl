@@ -414,3 +414,37 @@ fn packed_results_carry_the_json_and_then_the_output() {
     let length = u32::from_le_bytes(clean[..4].try_into().unwrap()) as usize;
     assert!(std::str::from_utf8(&clean[4..4 + length]).unwrap().contains("\"error\":null"));
 }
+
+const NOTE: &[u8] = b"\x1f\x8b\x08\x08\x00\x00\x00\x00\x02\xffnote.txt\x00\xcb\xcfKU\xc8\xa7\x22\x06\x00\xef\x09\xfd3P\
+    \x00\x00\x00";
+
+#[test]
+fn a_gzip_file_opens_past_every_optional_field() {
+    let want = b"one ".repeat(20);
+    assert_eq!(gunzip(NOTE, 1000), Inflated { output: want.clone(), ..Default::default() });
+
+    // An extra field, a name, a comment and a header checksum, in that order.
+    let deflated = &NOTE[NOTE.iter().skip(10).position(|&b| b == 0).unwrap() + 11..];
+    let mut full = b"\x1f\x8b\x08\x1e\0\0\0\0\0\x03\x02\0abname\0comment\0\x12\x34".to_vec();
+    full.extend(deflated);
+    assert_eq!(gunzip(&full, 1000).output, want);
+}
+
+#[test]
+fn gzip_members_run_on_and_say_what_is_wrong() {
+    let two = [NOTE, NOTE].concat();
+    assert_eq!(gunzip(&two, 1000).output, b"one ".repeat(40));
+    let cut = gunzip(&two, 100);
+    assert!(cut.capped && cut.output.len() == 100);
+
+    assert_eq!(gunzip(&[NOTE, &[0; 40]].concat(), 1000).trailing, 0);
+    assert_eq!(gunzip(&[NOTE, b"more"].concat(), 1000).trailing, 4);
+
+    let mut spoiled = NOTE.to_vec();
+    spoiled[NOTE.len() - 8] ^= 1;
+    let found = gunzip(&spoiled, 1000);
+    assert!(found.error.unwrap().contains("does not match") && found.output.len() == 80);
+    for end in 0..NOTE.len() {
+        assert!(gunzip(&NOTE[..end], 1000).error.is_some(), "{end}");
+    }
+}
