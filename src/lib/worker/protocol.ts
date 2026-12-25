@@ -1,5 +1,6 @@
 import type { Report } from '$lib/analysis/rsa';
 import type { RsaSolved } from '$lib/analysis/rsa-set';
+import type { Timeline } from '$lib/analysis/usb-timeline';
 import type { Known } from './keys';
 
 export type Chunk = {
@@ -332,6 +333,30 @@ export type RegistryDevice = {
 	generatedSerial: boolean;
 };
 
+/** What reading a set's hives together came to. */
+export type HivesJoined = {
+	timeline: Timeline | null;
+	/** Hives that would not read, and those there was no time for. */
+	unread: number;
+	late: number;
+	/** Volumes past what the hives' reports carry. */
+	volumes: number;
+	spent: number;
+};
+
+/** One volume a hive remembers, and the USB stick it is on where the key says. */
+export type RegistryVolume = {
+	/** MountedDevices, MountPoints2, or Windows Portable Devices. */
+	source: string;
+	/** The volume's identifier in braces, or its drive letter. Empty from Windows Portable Devices. */
+	id: string;
+	/** Empty from MountPoints2, which names the volume alone. */
+	serial: string;
+	name: string;
+	/** Empty from MountedDevices, which has one time for every volume in it. */
+	written: string;
+};
+
 export type RegistryKeyLine = {
 	name: string;
 	subkeys: number;
@@ -351,6 +376,9 @@ export type RegistryHive = {
 	root: string;
 	top: RegistryKeyLine[];
 	devices: RegistryDevice[];
+	volumes: RegistryVolume[];
+	/** Volumes past what a report carries. */
+	volumesLeft: number;
 	/** The paths that were looked at, so an empty result says which it is: a
 	 *  hive with no device history, or a hive that would never have held any. */
 	searched: string[];
@@ -1050,6 +1078,8 @@ export type AnalysisRequest =
 			flagTags: string;
 			time: number;
 	  }
+	/** Reads registry hives and joins what they say about USB sticks, for `time` ms at most. */
+	| { kind: 'hives'; id: number; files: { name: string; bytes: ArrayBuffer }[]; time: number }
 	| { kind: 'plane'; id: number; channel: number; bit: number }
 	| {
 			kind: 'extract';
@@ -1135,6 +1165,7 @@ export type AnalysisResponse =
 	| { id: number; status: 'identified'; formats: (string | null)[] }
 	| { id: number; status: 'made'; made: Made | 'same' | 'failed' | null }
 	| ({ id: number; status: 'rsa' } & RsaSolved)
+	| ({ id: number; status: 'hives' } & HivesJoined)
 	/** A request for a file the worker no longer holds: `id` is not the analysis that built
 	 *  its cache, so it was not read. */
 	| { id: number; status: 'stale' }

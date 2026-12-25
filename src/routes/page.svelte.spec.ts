@@ -60,6 +60,100 @@ const cut = (bytes: Uint8Array, ...at: number[]) =>
 const summary = () => rows().map(({ name, state }) => `${name}: ${state}`);
 const notes = () => document.querySelector('.files div[role=status]')?.textContent ?? '';
 
+type HiveKey = { name: string; time?: string; values?: [string, string][]; keys?: HiveKey[] };
+const utf16 = (text: string) =>
+	littleEndian(...Array.from(text, (c): [2, number] => [2, c.charCodeAt(0)]));
+/** A registry hive holding one tree of keys, each value of which is text. */
+function hiveFile(root: HiveKey): Uint8Array<ArrayBuffer> {
+	const cells: Uint8Array[] = [concat(ascii('hbin'), new Uint8Array(28))];
+	let end = 32;
+	const cell = (...parts: Uint8Array[]) => {
+		const body = concat(...parts);
+		const size = Math.ceil((4 + body.length) / 8) * 8;
+		cells.push(littleEndian([4, 2 ** 32 - size]), body, new Uint8Array(size - 4 - body.length));
+		end += size;
+		return end - size;
+	};
+	const list = (offsets: number[]) => offsets.map((at): [4, number] => [4, at]);
+	const none = 2 ** 32 - 1;
+	const write = ({
+		name,
+		time = '2024-06-01T12:00:00Z',
+		values = [],
+		keys = []
+	}: HiveKey): number => {
+		const stored = values.map(([title, text]) => {
+			const data = cell(utf16(text));
+			const about = littleEndian(
+				[2, title.length],
+				[4, text.length * 2],
+				[4, data],
+				[4, 1],
+				[2, 1],
+				[2, 0]
+			);
+			return cell(ascii('vk'), about, ascii(title));
+		});
+		const valueList = stored.length ? cell(littleEndian(...list(stored))) : none;
+		const under = keys.map(write);
+		const keyList = under.length
+			? cell(ascii('li'), littleEndian([2, under.length], ...list(under)))
+			: none;
+		const ticks = BigInt(Date.parse(time)) * 10_000n + 116_444_736_000_000_000n;
+		return cell(
+			ascii('nk'),
+			littleEndian([2, 0x20], [4, Number(ticks & 0xffffffffn)], [4, Number(ticks >> 32n)]),
+			littleEndian([4, 0], [4, none], [4, under.length], [4, 0], [4, keyList], [4, none]),
+			littleEndian([4, stored.length], [4, valueList], [4, none], [4, none]),
+			new Uint8Array(20),
+			littleEndian([2, name.length], [2, 0]),
+			ascii(name)
+		);
+	};
+	const top = write(root);
+	const head = concat(
+		ascii('regf'),
+		new Uint8Array(16),
+		littleEndian([4, 1], [4, 5], [4, 1], [4, 0], [4, top], [4, end])
+	);
+	return concat(head, new Uint8Array(4096 - head.length), ...cells);
+}
+/** One key inside others that hold nothing else. */
+const inside = (path: string, last: HiveKey): HiveKey =>
+	path.split('/').reduceRight<HiveKey>((under, name) => ({ name, keys: [under] }), last);
+
+/** What three hives of one machine keep about one stick, whose volume was named after a flag. */
+function machine(): Record<'SYSTEM' | 'SOFTWARE' | 'NTUSER.DAT', Uint8Array<ArrayBuffer>> {
+	const model = 'Disk&Ven_SanDisk&Prod_Cruzer&Rev_1.26';
+	const id = '{0a1b2c3d-1111-2222-3333-444455556666}';
+	const stick = `_??_USBSTOR#${model}#4C531001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}`;
+	const seen = { name: '4C531001&0', time: '2024-06-01T12:00:00Z' };
+	const name: [string, string] = ['FriendlyName', 'flag{named_the_stick}'];
+	return {
+		SYSTEM: hiveFile({
+			name: 'ROOT',
+			keys: [
+				inside('ControlSet001/Enum/USBSTOR', { name: model, keys: [seen] }),
+				{ name: 'MountedDevices', values: [[`\\??\\Volume${id}`, stick]] },
+				{ name: 'Select' }
+			]
+		}),
+		SOFTWARE: hiveFile(
+			inside('ROOT/Microsoft/Windows Portable Devices/Devices', {
+				name: `SWD#WPDBUSENUM#${stick.toUpperCase()}`,
+				time: '2024-06-01T12:00:05Z',
+				values: [name]
+			})
+		),
+		'NTUSER.DAT': hiveFile(
+			inside('ROOT/Software/Microsoft/Windows/CurrentVersion/Explorer/MountPoints2', {
+				name: id.toUpperCase(),
+				time: '2024-06-02T08:00:00Z'
+			})
+		)
+	};
+}
+
 /** Every kind of thing two or more files can hide between them, with what Trawl makes of each. */
 /** A new 2,048-bit private key, and a message padded and encrypted under it. */
 async function keyAndCiphertext(message: Uint8Array) {
@@ -188,6 +282,28 @@ describe('several files at once', () => {
 		const [first, second] = rows();
 		expect(first).toMatchObject({ name: 'a.txt', state: '1 flag', current: true });
 		expect(second).toMatchObject({ name: 'b.txt', state: 'no flag', current: false });
+	});
+
+	it('makes one USB timeline from the hives of a machine', WAIT, async () => {
+		const { SYSTEM, SOFTWARE, 'NTUSER.DAT': user } = machine();
+		drop(
+			file('NTUSER.DAT', user),
+			file('SOFTWARE', SOFTWARE),
+			file('SYSTEM', SYSTEM),
+			file('SAM', SYSTEM.slice(0, 5000))
+		);
+		await settled(5);
+		const made = rows().at(-1)!;
+		expect(made).toMatchObject({ name: 'USB timeline, 3 hives', state: '1 flag' });
+		expect(made.detail).toContain('joined from NTUSER.DAT, SOFTWARE and SYSTEM');
+		expect(notes()).toContain('could not read 1 registry hive for the USB timeline');
+	});
+
+	it('makes the same timeline from hives inside one archive', WAIT, async () => {
+		const entries = Object.entries(machine()).map(([name, data]) => ({ name: `C/${name}`, data }));
+		drop(file('disk.zip', zipFile(entries)));
+		await expect.poll(() => rows().at(-1)?.name, WAIT).toBe('USB timeline, 3 hives');
+		expect(rows().at(-1)!.detail).toContain('C/SYSTEM in disk.zip');
 	});
 
 	it('shows no list for a lone file', WAIT, async () => {

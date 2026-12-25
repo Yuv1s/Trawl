@@ -34,7 +34,9 @@ file, get the same checks automatically, a few levels deep.
 Drop in several files, or a folder, and Trawl reads each one, then tries passwords
 written in one on the locked parts of the others. It also compares files of the same
 size, joins numbered pieces, and tries the RSA keys in some files on the ciphertexts
-in others, including keys that are weak or share a prime.
+in others, including keys that are weak or share a prime. When registry
+hives from one machine remember the same USB stick, Trawl makes one timeline of it, with
+the user hives that opened it.
 
 Cuttlefish, the steganography half, goes after the data itself. It shows every bit
 layer of an image at once so an odd one stands out, and tries up to 84 ways of
@@ -58,8 +60,8 @@ their own software does and then looks at what that software skips:
   and scanned.
 - ELF and PE binaries are read for their sections, imports and the protections they
   declare. Trawl doesn't disassemble anything.
-- Windows registry hives are walked for the USB devices they remember and when each
-  key was last written.
+- Windows registry hives are walked for the USB devices and volumes they remember and
+  when each key was last written.
 - SQLite databases are read for their tables and rows, including deleted rows still
   sitting in the file's free space.
 - Packet captures, pcap and pcapng, are read for protocols, conversations and DNS

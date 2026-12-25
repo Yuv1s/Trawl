@@ -364,6 +364,10 @@ function hiveNote(hive: RegistryHive): string {
 	if (count > 0) {
 		return `${count} USB device${count === 1 ? '' : 's'} remembered`;
 	}
+	const volumes = hive.volumes.length;
+	if (volumes > 0) {
+		return `${hive.kind}, ${volumes} volume${volumes === 1 ? '' : 's'} remembered`;
+	}
 	if (hive.searched.length > 0) {
 		return `${hive.kind}, no devices recorded`;
 	}

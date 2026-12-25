@@ -230,6 +230,14 @@ export function writeupMarkdown(
 			`${hive.kind} hive. ${lines.length ? 'USB devices it remembers:' : 'It records no USB devices.'}`
 		);
 		if (lines.length) sections.push(list(lines));
+		if (hive.volumes.length) {
+			const volumes = hive.volumes.map(({ source, id, serial, name, written }) =>
+				clean(
+					`${name || id || 'Unnamed volume'}, ${serial ? `on ${serial}, ` : ''}last written ${written || 'at an unknown time'}, from ${source}`
+				)
+			);
+			sections.push('', 'Volumes it remembers:', list(volumes));
+		}
 	}
 
 	const sqlite = analysis.sqlite;

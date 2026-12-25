@@ -145,7 +145,7 @@ fn value_kind(raw: u32) -> &'static str {
 
 /// UTF-16LE up to the first terminator, which is what a hive stores a name
 /// or a single string in unless a flag says otherwise.
-fn utf16(bytes: &[u8]) -> String {
+pub(crate) fn utf16(bytes: &[u8]) -> String {
     let (pairs, _) = bytes.as_chunks::<2>();
     let units: Vec<u16> = pairs
         .iter()
@@ -322,23 +322,55 @@ impl<'a> Hive<'a> {
     }
 
     fn values(&self, list_offset: u32, count: usize) -> Vec<Value> {
+        self.each_value(list_offset, count.min(MAX_SYMBOLS), |offset| self.value_at(offset))
+    }
+
+    /// A key's values with their data as it is stored, up to `limit` bytes of each.
+    pub fn raw_values(&self, key_offset: u32, limit: usize) -> Vec<(String, &'a [u8])> {
+        let field = |at: usize| -> Option<u32> {
+            let raw: [u8; 4] = self.cell(key_offset)?.get(at..at + 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(raw))
+        };
+        let (Some(count), Some(list)) = (field(0x24), field(0x28)) else {
+            return Vec::new();
+        };
+        self.each_value(list, count as usize, |offset| {
+            let (name, _, data) = self.value_parts(offset)?;
+            let data = &data[..data.len().min(limit)];
+            self.spend_values(name.len() + data.len());
+            Some((name, data))
+        })
+    }
+
+    fn spend_values(&self, bytes: usize) {
+        let left = self.values_left.get();
+        self.values_left.set(left.saturating_sub(bytes / BYTES_PER_READ));
+    }
+
+    fn each_value<T>(
+        &self,
+        list_offset: u32,
+        count: usize,
+        read: impl Fn(u32) -> Option<T>,
+    ) -> Vec<T> {
         let Some(list) = self.cell(list_offset) else {
             return Vec::new();
         };
 
-        (0..count.min(MAX_SYMBOLS))
+        (0..count.min(list.len() / 4))
             .filter_map(|index| {
                 let at = index * 4;
                 let raw: [u8; 4] = list.get(at..at + 4)?.try_into().ok()?;
                 if !spend(&self.values_left) {
                     return None;
                 }
-                self.value_at(u32::from_le_bytes(raw))
+                read(u32::from_le_bytes(raw))
             })
             .collect()
     }
 
-    fn value_at(&self, offset: u32) -> Option<Value> {
+    /// A value's name, its type, and its data.
+    fn value_parts(&self, offset: u32) -> Option<(String, u32, &'a [u8])> {
         let cell = self.cell(offset)?;
         if cell.get(..2)? != b"vk" {
             return None;
@@ -356,7 +388,7 @@ impl<'a> Hive<'a> {
         let name_length = u16_at(2)? as usize;
         let declared = u32_at(4)?;
         let data_offset = u32_at(8)?;
-        let kind = value_kind(u32_at(0x0c)?);
+        let kind = u32_at(0x0c)?;
         let flags = u16_at(0x10)?;
 
         let raw_name = cell.get(0x14..0x14 + name_length)?;
@@ -367,14 +399,18 @@ impl<'a> Hive<'a> {
         let inline = declared & 0x8000_0000 != 0;
         let length = (declared & 0x7fff_ffff) as usize;
 
-        let owned;
-        let data: &[u8] = if inline {
-            owned = data_offset.to_le_bytes();
-            owned.get(..length.min(4))?
+        let data = if inline {
+            cell.get(8..8 + length.min(4))?
         } else {
             let cell = self.cell(data_offset)?;
             cell.get(..length.min(cell.len()))?
         };
+        Some((name, kind, data))
+    }
+
+    fn value_at(&self, offset: u32) -> Option<Value> {
+        let (name, kind, data) = self.value_parts(offset)?;
+        let kind = value_kind(kind);
 
         const PREVIEW: usize = 512;
         let clipped = data.len() > PREVIEW;
@@ -401,11 +437,7 @@ impl<'a> Hive<'a> {
             _ => hex(shown, 64),
         };
 
-        self.values_left.set(
-            self.values_left
-                .get()
-                .saturating_sub((name.len() + rendered.len()) / BYTES_PER_READ),
-        );
+        self.spend_values(name.len() + rendered.len());
 
         Some(Value {
             name,

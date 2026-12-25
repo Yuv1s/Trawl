@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	Combiner,
 	COMBINE_TIME,
+	HIVE_SIZE,
+	HIVES_READ,
 	JOIN_SIZE,
 	joins,
 	MADE_KEPT,
@@ -16,7 +18,7 @@ import {
 } from './combine';
 import type { RsaSolved } from '$lib/analysis/rsa-set';
 import { ascii, concat, littleEndian, zipFile } from './fixtures';
-import type { Made } from './protocol';
+import type { HivesJoined, Made } from './protocol';
 
 function source(name: string, content: Uint8Array | string, more: Partial<Source> = {}): Source {
 	const bytes = typeof content === 'string' ? ascii(content) : content;
@@ -122,7 +124,8 @@ describe('the checks between files', () => {
 		pair: (a: Source, b: Source) => Made | 'same' | 'failed' | null = () => null,
 		shows: (file: File) => boolean = () => false,
 		stopped = () => false,
-		rsa: (sources: Source[], time: number) => Partial<RsaSolved> | null = () => ({})
+		rsa: (sources: Source[], time: number) => Partial<RsaSolved> | null = () => ({}),
+		hives: (sources: Source[], time: number) => Partial<HivesJoined> | null = () => ({})
 	) {
 		const asked: string[] = [];
 		const read: string[] = [];
@@ -138,6 +141,10 @@ describe('the checks between files', () => {
 			rsa: async (sources, time) => {
 				const solved = rsa(sources, time);
 				return solved && { found: [], left: nothing, spent: 0, ...solved };
+			},
+			hives: async (sources, time) => {
+				const joined = hives(sources, time);
+				return joined && { timeline: null, unread: 0, late: 0, volumes: 0, spent: 0, ...joined };
 			},
 			stopped
 		});
@@ -315,6 +322,100 @@ describe('the checks between files', () => {
 		const { checks } = combiner(() => xor());
 		expect(await checks.pass(many)).toHaveLength(MADE_KEPT);
 		expect(checks.notes()).toHaveLength(1);
+	});
+
+	describe('registry hives', () => {
+		const joining = (hives: (sources: Source[], time: number) => Partial<HivesJoined> | null) =>
+			combiner(undefined, undefined, undefined, undefined, hives).checks;
+		const timeline = (text: string, used = [0, 1], left = 0) => ({ text, used, left });
+		const files = [source('SYSTEM', 'regf1', { place: 'x.zip' }), source('NTUSER.DAT', 'regf23')];
+
+		it('makes one timeline, and another only when a new hive arrives', async () => {
+			const seen: [string, number][] = [];
+			const checks = joining((sources, time) => {
+				seen.push([sources.map(({ name }) => name).join(' '), time]);
+				const used = sources.map((_, at) => at);
+				return { timeline: timeline(`of ${used.length}`, used), spent: 4000 };
+			});
+			const [made] = await checks.pass([...files, source('notes.txt', 'plain')]);
+			expect([made.name, made.from]).toEqual([
+				'USB timeline, 2 hives',
+				'joined from SYSTEM in x.zip and NTUSER.DAT'
+			]);
+			expect(await made.file.text()).toBe('of 2');
+			expect(await checks.pass(files)).toEqual([]);
+			expect(checks.notes()).toEqual([]);
+
+			const more = await checks.pass([...files, source('SOFTWARE', 'regf456')]);
+			expect(more.map(({ name }) => name)).toEqual(['USB timeline, 3 hives']);
+			expect(seen).toEqual([
+				['SYSTEM NTUSER.DAT', 10_000],
+				['SYSTEM NTUSER.DAT SOFTWARE', 6000]
+			]);
+			expect(checks.notes()).toEqual([expect.stringContaining('made the USB timeline again')]);
+		});
+
+		it('asks nothing of one hive', async () => {
+			const checks = joining(() => expect.fail('asked'));
+			await checks.pass([files[0], source('b', 'text')]);
+			expect(checks.notes()).toEqual([]);
+		});
+
+		it('sends the hives it has room for and counts the rest', async () => {
+			const sent: number[] = [];
+			const checks = joining((sources) => {
+				sent.push(sources.length);
+				return {};
+			});
+			const many = Array.from({ length: HIVES_READ + 1 }, (_, at) =>
+				source(`h${at}`, `regf${'x'.repeat(at)}`)
+			);
+			await checks.pass([source('big', 'regf', { size: HIVE_SIZE + 1 }), ...many]);
+			expect(sent).toEqual([HIVES_READ]);
+			expect(checks.notes()).toContainEqual(expect.stringContaining('left 2 registry hives out'));
+		});
+
+		it('says what each limit left out', async () => {
+			const checks = joining(() => ({
+				timeline: timeline('rows', [0, 1], 1200),
+				unread: 1,
+				late: 2,
+				volumes: 3
+			}));
+			await checks.pass(files);
+			expect(checks.notes()).toEqual([
+				expect.stringContaining('could not read 1 registry hive for'),
+				expect.stringContaining('left 2 registry hives out'),
+				expect.stringContaining('left 1,200 rows off'),
+				expect.stringContaining('left 3 volumes out')
+			]);
+		});
+
+		it('keeps the notes of a timeline when a later one fails', async () => {
+			let passes = 0;
+			const checks = joining(() =>
+				(passes += 1) === 1 ? { timeline: timeline('rows', [0, 1], 7), volumes: 3 } : null
+			);
+			expect(await checks.pass(files)).toHaveLength(1);
+			expect(await checks.pass([...files, source('SOFTWARE', 'regf456')])).toEqual([]);
+			expect(checks.notes()).toEqual([
+				expect.stringContaining('could not finish a USB timeline of the registry hives it opened'),
+				expect.stringContaining('left 7 rows off'),
+				expect.stringContaining('left 3 volumes out')
+			]);
+		});
+
+		it('says when the check failed or never ran', async () => {
+			const failing = joining(() => null);
+			expect(await failing.pass(files)).toEqual([]);
+			expect(failing.notes()).toEqual([expect.stringContaining('could not finish')]);
+
+			const late = joining(() => expect.fail('asked'));
+			let now = 0;
+			vi.spyOn(performance, 'now').mockImplementation(() => (now += COMBINE_TIME + 1));
+			expect(await late.pass(files)).toEqual([]);
+			expect(late.notes()).toContainEqual(expect.stringContaining('did not look for a USB'));
+		});
 	});
 
 	describe('RSA', () => {

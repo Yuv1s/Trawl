@@ -33,6 +33,7 @@ const printReport: BrowserCommand<[text: string]> = async (_context, text) => {
 
 export default defineConfig({
 	plugins: app.plugins,
+	server: app.server,
 	// The runner imports no npm packages in the browser, and the dependency scan can take minutes.
 	optimizeDeps: { noDiscovery: true },
 	test: {

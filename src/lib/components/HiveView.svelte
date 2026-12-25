@@ -44,7 +44,13 @@
 	{:else}
 		<div class="clear">
 			<p>
-				{#if hive.searched.length > 0}
+				{#if hive.volumes.length > 0}
+					This hive lists no USB devices, but it remembers {hive.volumes.length.toLocaleString()} volume{hive
+						.volumes.length === 1
+						? ''
+						: 's'}. Drop it in with the other hives from the same machine, and Trawl matches them to
+					USB sticks where it can.
+				{:else if hive.searched.length > 0}
 					This hive keeps device history and has none in it. Nothing was ever plugged into the
 					machine it came from, or the keys were cleared.
 				{:else}
@@ -117,6 +123,39 @@
 		{#if devices.length > ROWS_SHOWN}
 			<p class="capped label">
 				Showing the first {ROWS_SHOWN} of {devices.length.toLocaleString()} devices.
+			</p>
+		{/if}
+	{/if}
+
+	{#if hive.volumes.length > 0}
+		<table>
+			<caption class="label">
+				{hive.volumes.length.toLocaleString()} volume{hive.volumes.length === 1 ? '' : 's'}
+			</caption>
+			<thead>
+				<tr>
+					<th scope="col" class="label">Volume</th>
+					<th scope="col" class="label">Device serial</th>
+					<th scope="col" class="label">Last written</th>
+					<th scope="col" class="label">From</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each hive.volumes.slice(0, ROWS_SHOWN) as volume, i (i)}
+					<tr>
+						<td><span class="mono name">{volume.name || volume.id || '-'}</span></td>
+						<td><span class="mono name">{volume.serial || '-'}</span></td>
+						<td class="mono">{volume.written || '-'}</td>
+						<td class="mono muted">{volume.source}</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+		{#if hive.volumes.length > ROWS_SHOWN || hive.volumesLeft > 0}
+			<p class="capped label">
+				Showing the first {Math.min(ROWS_SHOWN, hive.volumes.length)} of {(
+					hive.volumes.length + hive.volumesLeft
+				).toLocaleString()} volumes.
 			</p>
 		{/if}
 	{/if}

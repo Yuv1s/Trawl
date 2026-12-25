@@ -48,6 +48,9 @@ describe('the writeup', () => {
 							lastWritten: '2024-01-02',
 							source: 'USBSTOR'
 						}
+					],
+					volumes: [
+						{ source: 'MountedDevices', id: 'E:', serial: 'ABC123&0', name: '', written: '' }
 					]
 				} as unknown as Analysis['hive'],
 				sqlite: {

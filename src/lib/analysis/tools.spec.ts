@@ -673,6 +673,8 @@ describe('registry hive', () => {
 		root: 'ROOT',
 		top: [],
 		devices: [],
+		volumes: [],
+		volumesLeft: 0,
 		searched: ['ControlSet001\\Enum\\USBSTOR'],
 		...over
 	});

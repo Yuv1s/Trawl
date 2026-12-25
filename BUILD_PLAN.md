@@ -883,21 +883,22 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
          Two are needed. The worker reads each with `registry_hive`, checks the clock between hives, and
          a pure function in `src/lib/analysis/usb-timeline.ts` joins the reports. A hive that will not
          read is counted and leaves the others.
-       - **How devices match.** By serial, ignoring case and one ending `&` and digit, which `USBSTOR`
-         adds and `USB` does not. A serial Windows made up names a port on one machine, so it matches
+       - **How devices match.** By serial, ignoring case and, on a real serial, one ending `&` and
+         digit, which `USBSTOR` adds and `USB` does not. A serial Windows made up names a port on one machine, so it matches
          only through one SYSTEM hive. A volume ID that two SYSTEM hives give to different devices is
          tied to neither.
-       - **What is made.** One text file, `USB timeline`, made from the hives it used, and only where a
-         device or a volume is in two of them. It joins the list like any made file, so it is searched
-         for flags, saved and written up. A row is a time, what was written then, the device, its serial,
+       - **What is made.** One text file, `USB timeline, 3 hives`, made from the hives it used, and only
+         where a stick is in two of them, by its serial or by a volume ID that SYSTEM ties to it. What
+         `USB` alone lists, such as a keyboard, is counted and left out. It joins the list like any
+         made file, so it is searched for flags, saved and written up. A row is a time, what was written then, the device, its serial,
          the volume's letter or name, and the hive's file name. Rows run oldest first, and those with no
          time come last. Each says that a key was written, never that a stick was plugged in, for the
          reason `registry.rs` gives. A tab or line break inside a name is shown as a space.
        - **When a later hive arrives,** from an archive opened with a key, the timeline is made again and
-         takes the place of the first in the notes, which say the newer one holds more.
+         joins the list beside the first, and a note says each names the hives it came from.
        - **Not in this step.** The install, arrival and removal times under a device's `Properties` key,
          `setupapi.dev.log`, and transaction logs.
-       - **Done when.** Fixtures built in Rust's test builder and written out for the page tests: the
+       - **Done when.** Fixtures built in code, by Rust's test builder and one in the page tests: the
          three hives of one machine in either order and inside one ZIP; a volume ID tied to a stick and
          to a user; a serial in different case; two users. Nothing made from: one hive, two hives with no
          device in common, one hive given twice, two machines that share only a made-up serial, a SAM

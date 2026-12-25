@@ -7,7 +7,8 @@ import {
 	type RsaLeft,
 	type RsaSolved
 } from '$lib/analysis/rsa-set';
-import type { Made } from './protocol';
+import { ROWS_KEPT } from '$lib/analysis/usb-timeline';
+import type { HivesJoined, Made } from './protocol';
 
 export const PAIRS_TRIED = 64;
 export const PAIR_SIZE = 32 << 20;
@@ -21,6 +22,9 @@ export const SOURCES_READ = 256;
 export const RSA_SIZE = 256 << 10;
 export const RSA_TOTAL = 16 << 20;
 export const RSA_TIME = 10_000;
+export const HIVES_READ = 8;
+export const HIVE_SIZE = 64 << 20;
+export const HIVE_TIME = 10_000;
 /** Enough of a file to name its format and, for an image, its size. */
 export const HEAD = 512;
 /** Longest name read for a number. A name in an archive can be thousands of digits long. */
@@ -43,7 +47,7 @@ export type Source = {
 export type MadeFile = { name: string; from: string; file: File };
 
 const base = (name: string) => name.slice(name.lastIndexOf('/') + 1);
-const label = ({ name, place }: Source) => (place ? `${name} in ${place}` : name);
+export const label = ({ name, place }: Source) => (place ? `${name} in ${place}` : name);
 
 /** Width and height from the header of an image whose pixels Trawl decodes. */
 export function imageSize(source: Source): [number, number] | null {
@@ -190,6 +194,17 @@ export class Combiner {
 		unkept: 0,
 		left: null as RsaLeft | null
 	};
+	private readonly hives = {
+		read: new Set<string>(),
+		made: new Set<string>(),
+		spent: 0,
+		/** Hives too big, or too many, to read. */
+		over: 0,
+		failed: false,
+		/** Set when the other checks had used up the time or the new files. */
+		skipped: false,
+		left: { unread: 0, late: 0, rows: 0, volumes: 0 }
+	};
 
 	constructor(
 		private readonly ask: {
@@ -199,6 +214,8 @@ export class Combiner {
 			shows: (file: File) => Promise<boolean>;
 			/** Null when the check failed. */
 			rsa: (sources: Source[], time: number) => Promise<RsaSolved | null>;
+			/** Null when the check failed. */
+			hives: (sources: Source[], time: number) => Promise<HivesJoined | null>;
 			stopped: () => boolean;
 		}
 	) {}
@@ -269,6 +286,38 @@ export class Combiner {
 			}
 		}
 
+		const hives = this.hiveSources(sources);
+		if (hives.length > 1 && hives.some(({ id }) => !this.hives.read.has(id))) {
+			this.hives.skipped = full();
+			if (!this.hives.skipped) {
+				const joined = await this.ask.hives(hives, HIVE_TIME - this.hives.spent);
+				if (this.ask.stopped()) return [];
+				for (const { id } of hives) this.hives.read.add(id);
+				this.hives.failed = joined === null;
+				this.hives.spent += joined?.spent ?? HIVE_TIME;
+				if (joined) {
+					// A timeline made earlier stays in the list, so what it left out stays in the notes.
+					const { unread, late, volumes, timeline } = joined;
+					const seen = this.hives.left;
+					this.hives.left = {
+						unread: Math.max(seen.unread, unread),
+						late: Math.max(seen.late, late),
+						volumes: Math.max(seen.volumes, volumes),
+						rows: Math.max(seen.rows, timeline?.left ?? 0)
+					};
+				}
+				const timeline = joined?.timeline;
+				if (timeline && !this.hives.made.has(timeline.text)) {
+					this.hives.made.add(timeline.text);
+					keep(
+						`USB timeline, ${timeline.used.length} hives`,
+						`joined from ${listed(timeline.used.map((at) => label(hives[at])))}`,
+						new Blob([timeline.text])
+					);
+				}
+			}
+		}
+
 		for (const { a, b, image, output } of pairs(sources)) {
 			const id = JSON.stringify([a.id, b.id]);
 			const settled = [this.joined, this.copies].some((ids) => ids.has(a.id) || ids.has(b.id));
@@ -332,6 +381,14 @@ export class Combiner {
 		});
 	}
 
+	/** The registry hives one request carries. */
+	private hiveSources(sources: Source[]): Source[] {
+		const all = sources.filter(({ head }) => String.fromCharCode(...head.slice(0, 4)) === 'regf');
+		const read = all.filter(({ size }) => size <= HIVE_SIZE).slice(0, HIVES_READ);
+		this.hives.over = all.length > 1 ? all.length - read.length : 0;
+		return read;
+	}
+
 	/** Whether the names and first bytes already say these are one file cut up. */
 	private async fits([first, ...rest]: Source[]): Promise<boolean> {
 		if (first.head[0] === 0x50 && first.head[1] === 0x4b) {
@@ -364,7 +421,50 @@ export class Combiner {
 				`Trawl left ${some(joins.size, 'set')} of numbered files unjoined. It joins up to ${JOIN_SIZE >> 20} MB, and stops after ${COMBINE_TIME / 1000} seconds or ${MADE_KEPT} new files.`
 			);
 		}
-		return [...notes, ...this.rsaNotes(some)];
+		return [...notes, ...this.rsaNotes(some), ...this.hiveNotes(some)];
+	}
+
+	private hiveNotes(some: (count: number, one: string) => string): string[] {
+		const { over, failed, skipped, left, made } = this.hives;
+		const which = made.size > 0 ? 'the registry hives it opened last' : 'these registry hives';
+		const notes: string[] = [];
+		if (over > 0) {
+			notes.push(
+				`Trawl left ${some(over, 'registry hive')} out of the USB timeline. It reads ${HIVES_READ} hives of up to ${HIVE_SIZE >> 20} MB each.`
+			);
+		}
+		if (failed) notes.push(`Trawl could not finish a USB timeline of ${which}.`);
+		if (skipped) {
+			notes.push(
+				`Trawl did not look for a USB timeline in ${which}, because it had already spent ${COMBINE_TIME / 1000} seconds on these files or made ${MADE_KEPT} new ones.`
+			);
+		}
+		if (left.unread > 0) {
+			notes.push(
+				`Trawl could not read ${some(left.unread, 'registry hive')} for the USB timeline. The file may be damaged or cut short.`
+			);
+		}
+		if (left.late > 0) {
+			notes.push(
+				`Trawl left ${some(left.late, 'registry hive')} out of the USB timeline, because it stops after ${HIVE_TIME / 1000} seconds.`
+			);
+		}
+		if (left.rows > 0) {
+			notes.push(
+				`Trawl left ${some(left.rows, 'row')} off the end of the USB timeline. It keeps ${ROWS_KEPT.toLocaleString()}.`
+			);
+		}
+		if (left.volumes > 0) {
+			notes.push(
+				`Trawl left ${some(left.volumes, 'volume')} out of the USB timeline. It reads 4,096 from each registry key that lists them.`
+			);
+		}
+		if (made.size > 1) {
+			notes.push(
+				'Trawl made the USB timeline again when it opened more registry hives. Each one names the hives it came from.'
+			);
+		}
+		return notes;
 	}
 
 	private rsaNotes(some: (count: number, one: string) => string): string[] {

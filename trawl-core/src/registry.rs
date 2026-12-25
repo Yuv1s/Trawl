@@ -22,7 +22,7 @@
 //! since an identifier of the first kind follows the physical device between
 //! machines and one of the second kind does not.
 
-use crate::regf::{Hive, Key};
+use crate::regf::{utf16, Hive, Key};
 use std::collections::HashMap;
 
 /// Devices one report carries. Every device is a pair of keys, so a hive that lists
@@ -32,6 +32,31 @@ const MAX_DEVICES: usize = 4096;
 
 /// Control sets read. Real hives keep two or three, and each is several walks.
 const MAX_CONTROL_SETS: usize = 64;
+
+/// Volumes one report carries from each of the keys that name them.
+const MAX_VOLUMES: usize = 4096;
+
+/// Bytes read of the device a mounted volume is on, which is a path of a few hundred.
+const VOLUME_BYTES: usize = 1024;
+
+const MOUNT_POINTS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
+const PORTABLE_DEVICES: &str = "Microsoft\\Windows Portable Devices\\Devices";
+
+/// One volume the hive remembers. No single hive says which user opened a stick: SYSTEM
+/// ties a volume to its device, a user's hive says which volumes they opened, and
+/// SOFTWARE keeps the name a volume was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    pub source: &'static str,
+    /// The volume's identifier in braces, or its drive letter. Empty from SOFTWARE.
+    pub id: String,
+    /// The instance identifier of the USB device it is on, where the key says.
+    pub serial: String,
+    pub name: String,
+    /// When the volume's own key was last written. `MountedDevices` keeps every volume
+    /// in one key, whose time belongs to none of them, so it gives none.
+    pub written: String,
+}
 
 /// One device the hive remembers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +97,9 @@ pub struct Report {
     pub root: String,
     pub top: Vec<KeyLine>,
     pub devices: Vec<Device>,
+    pub volumes: Vec<Volume>,
+    /// Volumes past what a report carries.
+    pub volumes_left: usize,
     /// The paths that were looked at, so an empty result says which it is:
     /// a hive with no device history, or a hive that would never have held
     /// any in the first place.
@@ -127,13 +155,18 @@ fn parse_device_name(name: &str) -> (String, String, String) {
     let mut revision = String::new();
 
     for part in name.split('&') {
-        let cleaned = |value: &str| value.replace('_', " ").trim().to_string();
-        if let Some(value) = part.strip_prefix("Ven_") {
-            vendor = cleaned(value);
-        } else if let Some(value) = part.strip_prefix("Prod_") {
-            product = cleaned(value);
-        } else if let Some(value) = part.strip_prefix("Rev_") {
-            revision = cleaned(value);
+        // SOFTWARE keeps these names in capitals.
+        let after = |prefix: &str| {
+            part.get(..prefix.len())
+                .filter(|start| start.eq_ignore_ascii_case(prefix))
+                .map(|_| part[prefix.len()..].replace('_', " ").trim().to_string())
+        };
+        if let Some(value) = after("Ven_") {
+            vendor = value;
+        } else if let Some(value) = after("Prod_") {
+            product = value;
+        } else if let Some(value) = after("Rev_") {
+            revision = value;
         }
     }
 
@@ -216,13 +249,108 @@ fn enumerated_devices(hive: &Hive, base: &str, source: &'static str) -> Vec<Devi
     out
 }
 
+/// The model and the instance in a device path whose backslashes are written as #.
+///
+/// How many parts come before the model varies, so the model is found by what it looks
+/// like rather than by counting: it is the part naming a vendor, and the device's own
+/// identifier is the part after it.
+fn device_path(path: &str) -> (&str, &str) {
+    let mut parts = path.split('#').filter(|part| !part.is_empty());
+    let model = parts.find(|part| {
+        let part = part.to_ascii_uppercase();
+        part.contains("VEN_") || part.contains("VID_")
+    });
+    match model {
+        Some(model) => (model, parts.next().unwrap_or_default()),
+        None => ("", ""),
+    }
+}
+
+/// The instance identifier of the USB storage device a path names.
+fn storage_serial(path: &str) -> Option<String> {
+    if !path.to_ascii_uppercase().contains("USBSTOR") {
+        return None;
+    }
+    let (_, instance) = device_path(path);
+    (!instance.is_empty()).then(|| instance.to_string())
+}
+
+/// A volume's identifier, in lower case so that two hives agree on it.
+fn volume_id(name: &str) -> Option<String> {
+    let id = name.strip_prefix('{')?.strip_suffix('}')?;
+    (id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+        .then(|| name.to_ascii_lowercase())
+}
+
+/// The volumes each key names, and how many were past the limit.
+fn volumes(hive: &Hive) -> (Vec<Volume>, usize) {
+    let mut out = Vec::new();
+    let mut left = 0;
+    let mut keep = |mut found: Vec<Volume>| {
+        left += found.len().saturating_sub(MAX_VOLUMES);
+        found.truncate(MAX_VOLUMES);
+        out.append(&mut found);
+    };
+
+    if let Some((offset, _)) = hive.find("MountedDevices") {
+        let values = hive.raw_values(offset, VOLUME_BYTES);
+        keep(values
+            .into_iter()
+            .filter_map(|(name, data)| {
+                let id = match name.strip_prefix("\\DosDevices\\") {
+                    Some(letter) => letter.to_string(),
+                    None => volume_id(name.strip_prefix("\\??\\Volume")?)?,
+                };
+                Some(Volume {
+                    source: "MountedDevices",
+                    id,
+                    serial: storage_serial(&utf16(data))?,
+                    name: String::new(),
+                    written: String::new(),
+                })
+            })
+            .collect());
+    }
+
+    if let Some((offset, _)) = hive.find(MOUNT_POINTS) {
+        keep(hive
+            .children(offset)
+            .into_iter()
+            .filter_map(|(_, key)| {
+                Some(Volume {
+                    source: "MountPoints2",
+                    id: volume_id(&key.name)?,
+                    serial: String::new(),
+                    name: String::new(),
+                    written: key.written,
+                })
+            })
+            .collect());
+    }
+
+    if let Some((offset, _)) = hive.find(PORTABLE_DEVICES) {
+        keep(hive
+            .children(offset)
+            .into_iter()
+            .filter_map(|(_, key)| {
+                Some(Volume {
+                    source: "Windows Portable Devices",
+                    id: String::new(),
+                    serial: storage_serial(&key.name)?,
+                    name: value_of(&key, "FriendlyName"),
+                    written: key.written,
+                })
+            })
+            .collect());
+    }
+
+    (out, left)
+}
+
 /// `MountPoints2`, which a user hive keeps: one key per volume the user
 /// mounted, named after the device that carried it.
 fn mount_points(hive: &Hive) -> Vec<Device> {
-    const PATH: &str =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
-
-    let Some((offset, _)) = hive.find(PATH) else {
+    let Some((offset, _)) = hive.find(MOUNT_POINTS) else {
         return Vec::new();
     };
 
@@ -231,17 +359,7 @@ fn mount_points(hive: &Hive) -> Vec<Device> {
         .filter(|(_, key)| key.name.contains("USBSTOR") || key.name.contains("##?#"))
         .take(MAX_DEVICES)
         .map(|(_, key)| {
-            // The key name is a device path with # where a backslash was.
-            // How many parts come before the model varies, so the model is
-            // found by what it looks like rather than by counting: it is the
-            // part naming a vendor, and the device's own identifier is the
-            // part after it.
-            let parts: Vec<&str> = key.name.split('#').filter(|p| !p.is_empty()).collect();
-            let at = parts
-                .iter()
-                .position(|p| p.contains("Ven_") || p.contains("VID_"));
-            let model = at.and_then(|i| parts.get(i)).copied().unwrap_or_default();
-            let instance = at.and_then(|i| parts.get(i + 1)).copied().unwrap_or_default();
+            let (model, instance) = device_path(&key.name);
             let (vendor, product, revision) = parse_device_name(model);
 
             Device {
@@ -306,12 +424,11 @@ pub fn read(data: &[u8]) -> Option<Report> {
 
     let mounts = mount_points(&hive);
     if !mounts.is_empty() || kind == "NTUSER.DAT" {
-        searched.push(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2".to_string(),
-        );
+        searched.push(MOUNT_POINTS.to_string());
     }
     let room = MAX_DEVICES.saturating_sub(devices.len());
     devices.extend(mounts.into_iter().take(room));
+    let (volumes, volumes_left) = volumes(&hive);
 
     Some(Report {
         version: hive.version.clone(),
@@ -321,6 +438,8 @@ pub fn read(data: &[u8]) -> Option<Report> {
         root: root.name,
         top,
         devices,
+        volumes,
+        volumes_left,
         searched,
     })
 }
@@ -396,7 +515,29 @@ pub fn json(data: &[u8]) -> String {
         push_bool(&mut out, "generatedSerial", device.generated_serial);
         out.push('}');
     }
-    out.push_str("]}");
+    out.push_str("],");
+
+    push_string(&mut out, "volumes");
+    out.push_str(":[");
+    for (i, volume) in report.volumes.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        push_field(&mut out, "source", volume.source);
+        out.push(',');
+        push_field(&mut out, "id", &volume.id);
+        out.push(',');
+        push_field(&mut out, "serial", &volume.serial);
+        out.push(',');
+        push_field(&mut out, "name", &volume.name);
+        out.push(',');
+        push_field(&mut out, "written", &volume.written);
+        out.push('}');
+    }
+    out.push_str("],");
+    push_number(&mut out, "volumesLeft", report.volumes_left);
+    out.push('}');
 
     out
 }

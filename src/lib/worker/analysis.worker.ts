@@ -73,6 +73,7 @@ import type {
 } from './protocol';
 import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
 import { solveSet } from '$lib/analysis/rsa-set';
+import { usbTimeline } from '$lib/analysis/usb-timeline';
 import { isJpegError, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
 import { PAIR_PIXELS } from './combine';
@@ -2748,6 +2749,42 @@ async function patchIhdr(
 }
 
 /** Mantis. The only request that carries no file: a string is the whole subject. */
+/** Reads each hive in turn, for the time given, and joins those that read. */
+function joinHives(
+	id: number,
+	files: { name: string; bytes: ArrayBuffer }[],
+	time: number
+): AnalysisResponse {
+	const started = performance.now();
+	const read: { name: string; report: RegistryHive; at: number }[] = [];
+	let unread = 0;
+	let late = 0;
+	for (const [at, { name, bytes }] of files.entries()) {
+		if (performance.now() - started >= time) {
+			late += 1;
+			continue;
+		}
+		let report: RegistryHive | null = null;
+		try {
+			report = JSON.parse(registry_hive(new Uint8Array(bytes)));
+		} catch {
+			// Counted below, with a hive that is not one.
+		}
+		if (report) read.push({ name, report, at });
+		else unread += 1;
+	}
+	const timeline = usbTimeline(read);
+	return {
+		id,
+		status: 'hives',
+		timeline: timeline && { ...timeline, used: timeline.used.map((at) => read[at].at) },
+		unread,
+		late,
+		volumes: read.reduce((sum, { report }) => sum + report.volumesLeft, 0),
+		spent: performance.now() - started
+	};
+}
+
 async function peelText(id: number, text: string, flagTags: string): Promise<AnalysisResponse> {
 	await ready;
 
@@ -3021,6 +3058,8 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 					request.time
 				)
 			}));
+		case 'hives':
+			return ready.then(() => joinHives(request.id, request.files, request.time));
 		case 'peel':
 			return peelText(request.id, request.text, request.flagTags);
 		case 'withKey':

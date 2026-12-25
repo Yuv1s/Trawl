@@ -399,3 +399,115 @@ fn json_output_is_well_formed_with_every_field_populated() {
     assert!(out.contains("\"generatedSerial\":true"), "{out}");
     assert!(out.contains("\"USBSTOR\""), "{out}");
 }
+
+/// A key at the end of a path of keys that hold nothing else.
+fn under(path: &[&str], last: BuildKey) -> BuildKey {
+    path.iter()
+        .rev()
+        .fold(last, |child, name| BuildKey::new(name).child(child))
+}
+
+fn utf16_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+const STICK: &str = "_??_USBSTOR#Disk&Ven_SanDisk&Prod_Cruzer&Rev_1.26#4C531001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}";
+const VOLUME: &str = "{0A1B2C3D-1111-2222-3333-444455556666}";
+
+#[test]
+fn ties_a_volume_and_a_letter_to_the_stick_they_are_on() {
+    let mounted = BuildKey::new("MountedDevices")
+        .value(BuildValue::binary(&format!("\\??\\Volume{VOLUME}"), utf16_bytes(STICK)))
+        .value(BuildValue::binary("\\DosDevices\\E:", utf16_bytes(STICK)))
+        // A fixed disk is a signature and an offset, twelve bytes that are not text.
+        .value(BuildValue::binary("\\DosDevices\\C:", vec![1, 2, 3, 4, 0, 0, 16, 0, 0, 0, 0, 0]));
+    let report = read(&hive_of(BuildKey::new("ROOT").child(mounted), "SYSTEM")).unwrap();
+
+    let found: Vec<_> = report
+        .volumes
+        .iter()
+        .map(|v| (v.source, v.id.as_str(), v.serial.as_str(), v.written.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("MountedDevices", VOLUME.to_ascii_lowercase().as_str(), "4C531001&0", ""),
+            ("MountedDevices", "E:", "4C531001&0", ""),
+        ]
+    );
+    assert_eq!(report.volumes_left, 0);
+}
+
+#[test]
+fn skips_a_mounted_volume_whose_device_will_not_read() {
+    let mut odd = utf16_bytes(STICK);
+    odd.push(0x41);
+    let mut late = [0x20, 0].repeat(VOLUME_BYTES / 2);
+    late.extend(utf16_bytes(STICK));
+    let mounted = BuildKey::new("MountedDevices")
+        .value(BuildValue::binary("\\DosDevices\\E:", odd))
+        .value(BuildValue::binary("\\DosDevices\\F:", vec![]))
+        .value(BuildValue::binary("\\DosDevices\\G:", late))
+        .value(BuildValue::binary("\\DosDevices\\H:", utf16_bytes("USBSTOR with no parts")))
+        .value(BuildValue::binary("\\DosDevices\\I:", utf16_bytes("USBSTOR#Disk&Ven_A&Prod_B")))
+        .value(BuildValue::binary("\\??\\Volume{not an identifier}", utf16_bytes(STICK)));
+    let report = read(&hive_of(BuildKey::new("ROOT").child(mounted), "SYSTEM")).unwrap();
+
+    let ids: Vec<_> = report.volumes.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["E:"], "an odd last byte loses nothing before it");
+}
+
+#[test]
+fn reads_the_volumes_a_user_opened() {
+    let mounts = under(
+        &["Software", "Microsoft", "Windows", "CurrentVersion", "Explorer"],
+        BuildKey::new("MountPoints2")
+            .child(BuildKey::new(VOLUME).at(133_700_024_000_000_000))
+            .child(BuildKey::new("E")),
+    );
+    let report = read(&hive_of(BuildKey::new("ROOT").child(mounts), "NTUSER.DAT")).unwrap();
+
+    assert_eq!(report.volumes.len(), 1);
+    assert_eq!(report.volumes[0].id, VOLUME.to_ascii_lowercase());
+    assert_eq!(report.volumes[0].written, "2024-09-05 09:33:20");
+    assert!(report.devices.is_empty());
+}
+
+#[test]
+fn reads_the_name_a_volume_was_given() {
+    let stick = "SWD#WPDBUSENUM#_??_USBSTOR#DISK&VEN_SANDISK&PROD_CRUZER&REV_1.26#4C531001&0#{53F56307-B6BF-11D0-94F2-00A0C91EFB8B}";
+    let devices = under(
+        &["Microsoft", "Windows Portable Devices"],
+        BuildKey::new("Devices")
+            .child(BuildKey::new(stick).value(BuildValue::string("FriendlyName", "HOLIDAY")))
+            .child(BuildKey::new("USB#VID_18D1&PID_4EE1#PHONE").value(BuildValue::string("FriendlyName", "Phone"))),
+    );
+    let report = read(&hive_of(BuildKey::new("ROOT").child(devices), "SOFTWARE")).unwrap();
+
+    assert_eq!(report.volumes.len(), 1);
+    assert_eq!(report.volumes[0].name, "HOLIDAY");
+    assert_eq!(report.volumes[0].serial, "4C531001&0");
+}
+
+#[test]
+fn counts_the_volumes_past_what_a_report_carries() {
+    let mut mounted = BuildKey::new("MountedDevices");
+    for at in 0..MAX_VOLUMES + 3 {
+        mounted = mounted.value(BuildValue::binary(&format!("\\DosDevices\\{at}"), utf16_bytes(STICK)));
+    }
+    let report = read(&hive_of(BuildKey::new("ROOT").child(mounted), "SYSTEM")).unwrap();
+
+    assert_eq!(report.volumes.len(), MAX_VOLUMES);
+    assert_eq!(report.volumes_left, 3);
+}
+
+#[test]
+fn writes_the_volumes_into_the_report() {
+    let mounted = BuildKey::new("MountedDevices")
+        .value(BuildValue::binary("\\DosDevices\\E:", utf16_bytes(STICK)));
+    let out = json(&hive_of(BuildKey::new("ROOT").child(mounted), "SYSTEM"));
+
+    assert!(out.ends_with(
+        r#""volumes":[{"source":"MountedDevices","id":"E:","serial":"4C531001&0","name":"","written":""}],"volumesLeft":0}"#
+    ), "{out}");
+}

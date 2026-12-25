@@ -155,6 +155,8 @@ const hive = (devices: RegistryDevice[], keys: number): RegistryHive => ({
 	root: 'ROOT',
 	top: listOf(keys, (i) => ({ name: `key${i}`, subkeys: 0, values: 0, written: '' })),
 	devices,
+	volumes: [],
+	volumesLeft: 0,
 	searched: []
 });
 
@@ -606,6 +608,23 @@ describe('a list with the same thing in it twice', () => {
 		await render(HiveView, { hive: twice });
 
 		await expect.element(page.getByText('ControlSet001').first()).toBeVisible();
+	});
+
+	it('draws a hive that lists volumes and no devices', async () => {
+		const volumes = listOf(600, (i) => ({
+			source: 'MountPoints2',
+			id: `{volume ${i}}`,
+			serial: '',
+			name: '',
+			written: ''
+		}));
+
+		await render(HiveView, { hive: { ...hive([], 0), volumes, volumesLeft: 5 } });
+
+		await expect.element(page.getByText('it remembers 600 volumes')).toBeVisible();
+		await expect.element(page.getByText('Showing the first 500 of 605 volumes.')).toBeVisible();
+		await expect.element(page.getByText('{volume 499}')).toBeInTheDocument();
+		await expect.element(page.getByText('{volume 500}')).not.toBeInTheDocument();
 	});
 });
 

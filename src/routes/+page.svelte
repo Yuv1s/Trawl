@@ -5,7 +5,7 @@
 	import { setMarkdown, writeupMarkdown } from '$lib/analysis/writeup';
 	import { filesIn, named, type Drop, type Dropped } from '$lib/dropped';
 	import { FILE_LIMIT, FILES_KEPT, readSet } from '$lib/worker/batch';
-	import { Combiner, HEAD, RSA_SIZE, SOURCES_READ, type Source } from '$lib/worker/combine';
+	import { Combiner, HEAD, label, RSA_SIZE, SOURCES_READ, type Source } from '$lib/worker/combine';
 	import type { Known } from '$lib/worker/keys';
 	import AnalysisWorker from '$lib/worker/analysis.worker?worker';
 	import { Supervisor } from '$lib/worker/supervisor';
@@ -82,6 +82,7 @@
 		| { status: 'identified' }
 		| { status: 'made' }
 		| { status: 'rsa' }
+		| { status: 'hives' }
 		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
@@ -413,6 +414,7 @@
 			pair: compare,
 			shows: showsMore,
 			rsa: solveRsa,
+			hives: joinHives,
 			stopped: gone
 		});
 		const untried = await readSet(
@@ -546,6 +548,20 @@
 		});
 		if (answer?.status === 'error') worn = true;
 		return answer?.status === 'rsa' ? answer : null;
+	};
+
+	const joinHives: ConstructorParameters<typeof Combiner>[0]['hives'] = async (sources, time) => {
+		const answer = await tell(async (id) => {
+			const files = await Promise.all(
+				sources.map(async (source) => ({
+					name: label(source),
+					bytes: await source.blob().arrayBuffer()
+				}))
+			);
+			return { kind: 'hives', id, files, time };
+		});
+		if (answer?.status === 'error') worn = true;
+		return answer?.status === 'hives' ? answer : null;
 	};
 
 	/** Whether a file made by joining others shows a flag, or decodes to a file, that they do not. */
