@@ -6,6 +6,7 @@ import init, {
 	DecodedPixels,
 	file_survey,
 	find_flags_for_tags,
+	hidden_text,
 	identify_format,
 	inflate_stream,
 	png_dimensions,
@@ -58,6 +59,7 @@ import type {
 	SqliteDatabase,
 	PcapCapture,
 	PeelResult,
+	Rotation,
 	PeelStep,
 	PlaneWall,
 	RsAnalysis,
@@ -729,7 +731,7 @@ type Stream = Pick<NodeItem, 'name' | 'source' | 'size' | 'refused' | 'held' | '
 
 /** Streams followed from one file. The sweep's own gate comes first; this bounds the noise. */
 const STREAMS_FOLLOWED = 16;
-const STREAM_SOURCES: NestedArtifact['source'][] = ['lsb', 'jpeg', 'palette', 'audio'];
+const STREAM_SOURCES: NestedArtifact['source'][] = ['lsb', 'jpeg', 'palette', 'audio', 'hidden'];
 
 /** A string the walk hands to Mantis. */
 type ProbeItem = {
@@ -1683,6 +1685,27 @@ function leadsOf(
 	return leads;
 }
 
+/** Messages in the characters of a text nobody sees. */
+function hiddenIn(bytes: Uint8Array): { method: string; bytes: Uint8Array }[] {
+	const packed = hidden_text(bytes);
+	let at = 4 + new DataView(packed.buffer, packed.byteOffset, 4).getUint32(0, true);
+	const found: { method: string; size: number }[] = JSON.parse(
+		new TextDecoder().decode(packed.subarray(4, at))
+	);
+	return found.map(({ method, size }) => ({ method, bytes: packed.slice(at, (at += size)) }));
+}
+
+function hiddenLeads(bytes: Uint8Array): Lead[] {
+	return hiddenIn(bytes).map(({ method, bytes: message }) => ({
+		name: `text hidden in ${method}`,
+		source: 'hidden',
+		signature: true,
+		readable: message.length,
+		size: message.length,
+		extract: (limit) => message.subarray(0, limit)
+	}));
+}
+
 /** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
  *  TCP directions and blobs. Each is read again from the file when its turn comes. */
 function heldLeads(
@@ -1970,7 +1993,8 @@ async function readNode(
 		const swept = { sweep, jpeg, paletteStego, audio };
 		streams = await walk.streams(depth, origin, [
 			...leadsOf(bytes, pixels.inflated, image, swept),
-			...heldLeads(bytes, pdf, sqlite, pcap)
+			...heldLeads(bytes, pdf, sqlite, pcap),
+			...hiddenLeads(bytes)
 		]);
 	} finally {
 		image?.free();
@@ -2485,7 +2509,8 @@ async function analyseRoot(
 		const swept = { sweep, jpeg, paletteStego, audio };
 		const streams = await walk.streams(0, '', [
 			...leadsOf(bytes, pixels.inflated, held.image, swept),
-			...heldLeads(bytes, pdf, sqlite, pcap)
+			...heldLeads(bytes, pdf, sqlite, pcap),
+			...hiddenLeads(bytes)
 		]);
 		walk.follow(top, '', bytes, { survey, structure, zip, pdf, sqlite, streams }, true);
 		await walk.run(known);
@@ -2788,15 +2813,47 @@ function joinHives(
 async function peelText(id: number, text: string, flagTags: string): Promise<AnalysisResponse> {
 	await ready;
 
-	const bytes = new TextEncoder().encode(text);
-	const peel = await peelWithCompression(bytes, flagTags);
+	// The spaces around a paste say nothing to Mantis, and can be the message itself.
+	const input = text.trim();
+	const encoder = new TextEncoder();
+	const peel = await peelWithCompression(encoder.encode(input), flagTags);
+	const hidden: Rotation[] = [];
+	for (const { method, bytes } of hiddenIn(encoder.encode(text))) {
+		hidden.push(await readHidden(method, bytes, flagTags));
+	}
 
 	return {
 		id,
 		status: 'peel',
-		input: text,
+		input,
 		peel,
-		rsa: looksLikeRsa(text) ? attack(text) : null
+		rsa: looksLikeRsa(input) ? attack(input) : null,
+		hidden
+	};
+}
+
+async function readHidden(how: string, bytes: Uint8Array, flagTags: string): Promise<Rotation> {
+	const flagIn = (raw: Uint8Array) => scanFlags(raw, flagTags).flags[0]?.text ?? null;
+	const read = (raw: Uint8Array) => new TextDecoder().decode(raw);
+	const format = identify_format(bytes);
+	if (format) {
+		const text = `${format}, ${bytes.length.toLocaleString()} bytes. Save the text you pasted as a file and drop it here to open this.`;
+		return { how, text, score: 0, found: null, then: null };
+	}
+	const under = await unwrapText(bytes, flagTags);
+	return {
+		how,
+		text: read(bytes),
+		score: 0,
+		found: flagIn(bytes) ?? flagIn(under.bytes),
+		then:
+			under.steps.length > 0
+				? {
+						through: under.steps.map((step) => step.encoding),
+						result: read(under.bytes),
+						score: 0
+					}
+				: null
 	};
 }
 

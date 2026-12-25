@@ -881,6 +881,7 @@ export const RACK_OVERVIEW: Tool[] = tools({ survey: NO_FILE });
  *  list has to be kept true by hand. */
 export const MANTIS_TOOLS: [string, string][] = [
 	['Encoding peeler', 'Unwraps base64, hex, morse and more, layer by layer, through gzip and zlib'],
+	['Hidden text', 'Reads zero-width characters, Unicode tags and spaces at the ends of lines'],
 	['Caesar and rotations', 'Tries every shift and keeps the one that reads'],
 	['XOR', 'Recovers single-byte and repeating keys'],
 	['Vigenère', 'Works out the key and its length from the text'],

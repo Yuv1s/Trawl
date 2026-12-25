@@ -318,7 +318,7 @@ or on your own machine for Remora's scanner.
 - [ ] steghide, with no passphrase or one found in the files
 - [ ] QR codes and barcodes in images
 - [ ] MP3, FLAC and OGG, for the spectrogram, Morse and DTMF
-- [ ] Zero-width characters and whitespace that hide text
+- [x] Zero-width characters and whitespace that hide text
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.

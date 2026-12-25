@@ -14,6 +14,7 @@ pub mod cuttlefish;
 pub mod elf;
 pub mod exif;
 pub mod gif;
+pub mod hidden;
 pub mod inflate;
 pub mod jpeg;
 pub mod json;
@@ -371,6 +372,12 @@ pub fn mantis_packed_pass(data: &[u8], tags: &str, remaining_depth: usize) -> Ve
     out.extend_from_slice(json_bytes);
     out.extend_from_slice(result_bytes);
     out
+}
+
+/// Messages hidden in a text's unseen characters, packed: see `hidden::packed`.
+#[wasm_bindgen]
+pub fn hidden_text(data: &[u8]) -> Vec<u8> {
+    hidden::packed(data)
 }
 
 /// AES-CBC decryptions the file decrypts to readable text, as JSON.

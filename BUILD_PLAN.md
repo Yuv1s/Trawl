@@ -929,7 +929,8 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    - MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker has
      no `AudioContext`) and handed to the spectrogram, Morse and DTMF. Lossy decoding destroys low
      bits, so the LSB sweep stays off for these
-   - zero-width characters and trailing whitespace hiding text
+   - done: zero-width characters, Unicode tags, variation selectors and trailing whitespace hiding
+     text, in a file or a paste. Still unread: stegsnow with `-C` or a password, and UTF-16 files
    - tar, bzip2 and xz opened like ZIP entries, with bzip2 and xz written out the way inflate is;
      7z and RAR stay detected only
    - done: the PNG colour-key `tRNS` gap. For colour types 0 and 2 a pixel matching the key now

@@ -1704,6 +1704,56 @@ describe('a file built to get in the way', () => {
 		expect(next.pixels.length).toBe(32 * 32);
 	});
 
+	const unseen = (message: string) =>
+		`The weather${[...message]
+			.flatMap((c) => [...c.charCodeAt(0).toString(4).padStart(8, '0')])
+			.map((digit) => '\u200c\u200d\u202c\ufeff'[Number(digit)])
+			.join('')} is fine today.`;
+
+	it('follows a message hidden in the unseen characters of a file', async () => {
+		const response = await analyse(new TextEncoder().encode(unseen(btoa(REAL))));
+		const hidden = response.nested?.roots.find((node) => node.source === 'hidden');
+
+		expect(hidden).toMatchObject({
+			name: 'text hidden in zero-width characters',
+			status: 'analysed',
+			size: btoa(REAL).length
+		});
+		expect(allFindings(response.nested?.roots ?? [])).toContain(REAL);
+	});
+
+	it('reads what a paste hides, down to the spaces it ends with', async () => {
+		const hiddenOf = async (text: string) => {
+			const response = await send({ kind: 'peel', id: 1, text, flagTags: 'flag' });
+			if (response.status !== 'peel') throw new Error(`peel failed: ${JSON.stringify(response)}`);
+			return response;
+		};
+
+		const encoded = await hiddenOf(unseen(btoa(REAL)));
+		expect(encoded.hidden).toMatchObject([
+			{
+				how: 'zero-width characters',
+				text: btoa(REAL),
+				found: REAL,
+				then: { through: ['base64'], result: REAL }
+			}
+		]);
+
+		const bits = [...REAL].map((c) => c.charCodeAt(0).toString(2).padStart(8, '0')).join('');
+		const spaces = bits.replaceAll('0', ' ').replaceAll('1', '\t');
+		const spaced = await hiddenOf(`Nothing to see here.${spaces}`);
+		expect(spaced.hidden).toMatchObject([{ how: 'trailing whitespace', found: REAL, then: null }]);
+		expect(spaced.input).toBe('Nothing to see here.');
+
+		const both = await hiddenOf(unseen('the first message') + spaces);
+		expect(both.hidden.map(({ how, text }) => [how, text])).toEqual([
+			['zero-width characters', 'the first message'],
+			['trailing whitespace', REAL]
+		]);
+
+		expect((await hiddenOf('The weather is fine today.')).hidden).toEqual([]);
+	});
+
 	it('says when a paste has more readings than it follows', { timeout: 120_000 }, async () => {
 		const peelOf = async (text: string) => {
 			const response = await send({ kind: 'peel', id: 1, text, flagTags: 'flag' });

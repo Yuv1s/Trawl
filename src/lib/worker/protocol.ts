@@ -987,9 +987,20 @@ export type NestedArtifact = {
 	name: string;
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
 	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
+	 *  `hidden` is a message in a text's unseen characters;
 	 *  `pdf`, `tcp` and `sqlite` are a PDF stream, a TCP direction and a blob a reader held. */
 	source:
-		'zip' | 'carved' | 'mantis' | 'lsb' | 'jpeg' | 'palette' | 'audio' | 'pdf' | 'tcp' | 'sqlite';
+		| 'zip'
+		| 'carved'
+		| 'mantis'
+		| 'lsb'
+		| 'jpeg'
+		| 'palette'
+		| 'audio'
+		| 'hidden'
+		| 'pdf'
+		| 'tcp'
+		| 'sqlite';
 	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file, 0
 	 *  where it has no one place in the parent. */
 	offset: number;
@@ -1156,7 +1167,15 @@ export type AnalysisResponse =
 			gif: GifAnalysis | null;
 			shared: Shared;
 	  }
-	| { id: number; status: 'peel'; input: string; peel: PeelResult; rsa: Report | null }
+	| {
+			id: number;
+			status: 'peel';
+			input: string;
+			peel: PeelResult;
+			rsa: Report | null;
+			/** Messages in the characters of the paste nobody sees, with what each decodes to. */
+			hidden: Rotation[];
+	  }
 	| { id: number; status: 'keyed'; key: string; attempts: KeyAttempt[] }
 	| { id: number; status: 'plane'; channel: number; bit: number; pixels: Uint8Array }
 	| { id: number; status: 'extract'; label: string; bytes: Uint8Array }

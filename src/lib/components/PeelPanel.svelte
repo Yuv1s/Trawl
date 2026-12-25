@@ -8,6 +8,7 @@
 		input,
 		peel,
 		rsa,
+		hidden,
 		keyed,
 		onkey,
 		onback,
@@ -16,6 +17,8 @@
 		input: string;
 		peel: PeelResult;
 		rsa: Report | null;
+		/** Messages in the characters of the paste nobody sees. */
+		hidden: Rotation[];
 		/** `waiting` until the worker answers; `failed` says why it never will. */
 		keyed: { key: string; attempts: KeyAttempt[] } | { failed: string } | { waiting: true } | null;
 		onkey: (key: string) => void;
@@ -59,14 +62,18 @@
 	const conclusive = (reason: string) =>
 		reason.includes('flag shape') || reason.includes('signature');
 
+	const CHAIN = 'the encoding chain';
 	const flags = $derived([
-		...new Set([
+		...new Map<string, string>([
+			...hidden.flatMap(({ found, how }): [string, string][] => (found ? [[found, how]] : [])),
 			...peel.steps
 				.filter((step) => step.reason.startsWith('flag shape, '))
-				.map((step) => step.reason.slice('flag shape, '.length)),
-			...peel.xor.flatMap((c) => c.flags)
+				.map((step): [string, string] => [step.reason.slice('flag shape, '.length), CHAIN]),
+			...peel.xor.flatMap((c) => c.flags).map((flag): [string, string] => [flag, CHAIN])
 		])
 	]);
+
+	const surfaced = $derived(flags.some(([, origin]) => origin === CHAIN));
 
 	/** True when the peel alone got nowhere and the cipher attack found nothing. */
 	const empty = $derived(
@@ -271,7 +278,7 @@
 	</section>
 {/snippet}
 
-{#snippet row(reading: Rotation)}
+{#snippet row(reading: Rotation, shown: (text: string) => string = clip)}
 	<li class:leads={reading.then !== null} class:found={reading.found !== null}>
 		<div class="reading-head">
 			<span class="mono how">{reading.how}</span>
@@ -281,9 +288,9 @@
 				<span class="mono chip">then {reading.then.through.join(' → ')}</span>
 			{/if}
 		</div>
-		<pre class="excerpt mono" class:flagged={reading.found !== null}>{clip(reading.text)}</pre>
+		<pre class="excerpt mono" class:flagged={reading.found !== null}>{shown(reading.text)}</pre>
 		{#if reading.then}
-			<pre class="excerpt mono onward">{clip(reading.then.result)}</pre>
+			<pre class="excerpt mono onward">{shown(reading.then.result)}</pre>
 		{/if}
 	</li>
 {/snippet}
@@ -318,10 +325,10 @@
 				<span class="count mono">{flags.length} candidate{flags.length === 1 ? '' : 's'}</span>
 			</div>
 			<ul class="found">
-				{#each flags as flag (flag)}
+				{#each flags as [flag, origin] (flag)}
 					<li>
 						<output class="value mono">{flag}</output>
-						<span class="origin mono">from the encoding chain</span>
+						<span class="origin mono">from {origin}</span>
 					</li>
 				{/each}
 			</ul>
@@ -329,6 +336,20 @@
 	{/if}
 
 	<main class="pane">
+		{#if hidden.length > 0}
+			<section class="unseen">
+				<div class="pane-head">
+					<h2>Hidden in what you pasted</h2>
+					<p>These characters don't show on screen, so the text looks ordinary.</p>
+				</div>
+				<ul class="readings">
+					{#each hidden as message (message.how)}
+						{@render row(message, (text) => text)}
+					{/each}
+				</ul>
+			</section>
+		{/if}
+
 		{#if broken.length > 0}
 			<div class="pane-head">
 				<h2>{broken.length === 1 ? 'One weakness' : `${broken.length} weaknesses`}</h2>
@@ -421,7 +442,7 @@
 			<button type="button" class="again" onclick={onreset}>Try something else</button>
 		{:else if empty}
 			<div class="pane-head">
-				<h2>Nothing to peel</h2>
+				<h2>{hidden.length > 0 ? 'Nothing to peel in the visible text' : 'Nothing to peel'}</h2>
 				<p>Mantis tried every encoding it knows and none of them made this more readable.</p>
 			</div>
 
@@ -476,7 +497,7 @@
 					<h3 class="label">Result</h3>
 					<button type="button" onclick={copy}>{copyLabel}</button>
 				</div>
-				<pre class="answer mono" class:flagged={flags.length > 0}>{peel.result}</pre>
+				<pre class="answer mono" class:flagged={surfaced}>{peel.result}</pre>
 			</section>
 
 			{#if peel.vigenere}
@@ -867,6 +888,14 @@
 		padding: var(--s4) var(--s5) var(--s6);
 		overflow: auto;
 		min-height: 0;
+	}
+
+	.unseen {
+		margin-bottom: var(--s6);
+	}
+	.unseen .excerpt {
+		max-height: 28rem;
+		overflow: auto;
 	}
 
 	.pane-head {

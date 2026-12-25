@@ -66,6 +66,7 @@
 		type KeyAttempt,
 		type NestedArtifact,
 		type PeelResult,
+		type Rotation,
 		type Shared
 	} from '$lib/worker/protocol';
 
@@ -93,7 +94,7 @@
 		| { phase: 'working'; name: string; alone?: true; text?: string }
 		| { phase: 'done'; result: Analysis; bytes: Uint8Array }
 		/** A pasted string, which has no file behind it and no tool rack. */
-		| { phase: 'text'; input: string; peel: PeelResult; rsa: Report | null }
+		| { phase: 'text'; input: string; peel: PeelResult; rsa: Report | null; hidden: Rotation[] }
 		/** Reaching a live site, which runs against a scanner the person starts themselves. */
 		| { phase: 'web' };
 
@@ -303,7 +304,8 @@
 		}
 
 		if (result.status === 'peel') {
-			view = { phase: 'text', input: result.input, peel: result.peel, rsa: result.rsa };
+			const { input, peel, rsa, hidden } = result;
+			view = { phase: 'text', input, peel, rsa, hidden };
 			return;
 		}
 
@@ -1304,6 +1306,7 @@
 		input={view.input}
 		peel={view.peel}
 		rsa={view.rsa}
+		hidden={view.hidden}
 		{keyed}
 		onkey={requestKey}
 		onback={members.length > 1 ? () => chooseFile(wanted) : undefined}

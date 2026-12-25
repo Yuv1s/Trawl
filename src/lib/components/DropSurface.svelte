@@ -29,7 +29,7 @@
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
-		if (ready) ontext(pasted.trim());
+		if (ready) ontext(pasted);
 	}
 
 	const inRack = (group: ToolGroup): [string, string][] =>
@@ -85,8 +85,8 @@
 
 		if ((event.target as HTMLElement | null)?.tagName === 'TEXTAREA') return;
 
-		const text = event.clipboardData?.getData('text')?.trim();
-		if (text && text.length >= MIN_TEXT) {
+		const text = event.clipboardData?.getData('text');
+		if (text && text.trim().length >= MIN_TEXT) {
 			event.preventDefault();
 			pasted = text;
 			ontext(text);

@@ -475,7 +475,7 @@ describe('a view of more than a person reads', () => {
 		worker.terminate();
 		if (answer.status !== 'peel') throw new Error(`peel failed: ${JSON.stringify(answer)}`);
 
-		const props = { input, rsa: null, keyed: null, onkey: () => {}, onreset: () => {} };
+		const props = { input, rsa: null, hidden: [], keyed: null, onkey: () => {}, onreset: () => {} };
 		const quiet = await render(PeelPanel, { ...props, peel: answer.peel });
 		expect(document.body.textContent).not.toContain('more possible readings');
 		await quiet.unmount();
@@ -484,6 +484,33 @@ describe('a view of more than a person reads', () => {
 		unmount = view.unmount;
 
 		await expect.element(page.getByText(/more possible readings than Trawl follows/)).toBeVisible();
+	});
+
+	it('shows the whole of a hidden message, and marks only it as holding the flag', async () => {
+		const worker = new AnalysisWorker();
+		const answer = await new Promise<AnalysisResponse>((resolve) => {
+			worker.onmessage = (event: MessageEvent<AnalysisResponse>) => resolve(event.data);
+			worker.postMessage({ kind: 'peel', id: 1, text: 'The weather is fine.', flagTags: 'flag' });
+		});
+		worker.terminate();
+		if (answer.status !== 'peel') throw new Error(`peel failed: ${JSON.stringify(answer)}`);
+
+		const found = 'flag{under_the_words}';
+		const text = `${'a long way down '.repeat(40)}${found}`;
+		const view = await render(PeelPanel, {
+			input: answer.input,
+			peel: answer.peel,
+			rsa: null,
+			hidden: [{ how: 'zero-width characters', text, score: 0, found, then: null }],
+			keyed: null,
+			onkey: () => {},
+			onreset: () => {}
+		});
+		unmount = view.unmount;
+
+		await expect.element(page.getByText(text)).toBeVisible();
+		await expect.element(page.getByText('from zero-width characters')).toBeVisible();
+		await expect.element(page.getByText('Nothing to peel in the visible text')).toBeVisible();
 	});
 
 	it('counts the strings it did not list', async () => {

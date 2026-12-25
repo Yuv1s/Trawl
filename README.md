@@ -71,7 +71,8 @@ their own software does and then looks at what that software skips:
 Paste a string instead and Mantis, the cryptography half, takes over. It works out
 what the string has been through and undoes it layer by layer: base64 around hex
 around a rotation, unwound until something readable comes out, inflating gzip or
-zlib along the way. If what's underneath is encrypted, it attacks it with XOR,
+zlib along the way. It also reads messages the text hides in zero-width characters,
+Unicode tags or spaces at the ends of lines. If what's underneath is encrypted, it attacks it with XOR,
 Caesar, Vigenère, affine, 2x2 Hill, rail fence, columnar transposition and simple
 substitution, each recovering its own key without asking you for one. It also names
 hash formats, reads Bacon and Polybius, runs Brainfuck and goes after badly built
