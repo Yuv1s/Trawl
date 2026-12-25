@@ -987,7 +987,8 @@ export type NestedArtifact = {
 	name: string;
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
 	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
-	 *  `hidden` is a message in a text's unseen characters; `archive` is a file in a tar, or
+	 *  `hidden` is a message in a text's unseen characters; `code` is what a QR code or a
+	 *  barcode in a picture says; `archive` is a file in a tar, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
 	 *  `pdf`, `tcp` and `sqlite` are a PDF stream, a TCP direction and a blob a reader held. */
 	source:
@@ -999,6 +1000,7 @@ export type NestedArtifact = {
 		| 'palette'
 		| 'audio'
 		| 'hidden'
+		| 'code'
 		| 'archive'
 		| 'pdf'
 		| 'tcp'
@@ -1012,6 +1014,8 @@ export type NestedArtifact = {
 	status: 'analysed' | 'skipped' | 'error';
 	/** Set when status is not `analysed`: what stopped the walk. */
 	reason?: string;
+	/** The start of what a hidden message or a code in a picture says. */
+	says?: string;
 	/** Set on an analysed child that damage, a limit or a failed detector left part unread. */
 	damage?: string;
 	/** This child's findings and everything below it. */

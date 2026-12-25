@@ -35,7 +35,8 @@ function nestedArtifacts(roots: NestedArtifact[], path: string): string[] {
 			artifact.status === 'analysed'
 				? `analysed, ${artifact.findings.length} finding${artifact.findings.length === 1 ? '' : 's'} here${artifact.damage ? `, ${clean(artifact.damage)}` : ''}`
 				: clean(artifact.reason ?? artifact.status);
-		out.push(`${clean(here)} (${status})`);
+		const says = artifact.says ? `: ${clean(artifact.says)}` : '';
+		out.push(`${clean(here)} (${status})${says}`);
 		out.push(...nestedArtifacts(artifact.children, here));
 	}
 	return out;

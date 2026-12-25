@@ -923,7 +923,11 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    reorder them. That reordering applies inside this list only; slices 1 to 4 keep their order.
    - steghide extraction (JPEG, BMP, WAV, AU), with an empty passphrase and then the key pool.
      This is a large slice: its own PRNG, embedding and cipher, all written out here
-   - QR codes and barcodes in images, including ones that only appear in a bit plane or a GIF frame
+   - done: QR codes, Code 128, Code 39 and EAN barcodes in PNG, BMP, GIF, JPEG and WebP images, as
+     the picture looks and in each bit plane or GIF frame. Still unread: Data Matrix, Aztec, PDF417,
+     Micro QR and tilted barcodes. Kanji in a QR code are not decoded; each shows as a mark.
+     Work is capped, so a picture built to be slow can hide a code, and past 16 megapixels the top
+     bits go unread
    - USB captures in pcaps (USBPcap and Linux usbmon link types): keyboard reports typed back out,
      mouse movement drawn. `link_name` in `trawl-core/src/pcap.rs` knows neither today
    - MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker has

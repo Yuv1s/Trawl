@@ -34,7 +34,7 @@ describe('Followed from this file', () => {
 		const hostile = 'tEXt <img src=x onerror=alert(1)>: base64';
 		const view = await render(FollowedList, {
 			roots: [
-				node({ name: hostile, source: 'mantis' }),
+				node({ name: hostile, source: 'mantis', says: '<u>read me</u>' }),
 				node({ name: 'skipped one', status: 'skipped', reason: '<b>why</b>', damage: '<i>cut</i>' })
 			]
 		});
@@ -43,7 +43,8 @@ describe('Followed from this file', () => {
 		await expect.element(page.getByText(hostile, { exact: true })).toBeVisible();
 		await expect.element(page.getByText('skipped: <b>why</b>')).toBeVisible();
 		await expect.element(page.getByText('<i>cut</i>')).toBeVisible();
-		expect(document.querySelector('img, b, i, [onerror]')).toBeNull();
+		await expect.element(page.getByText('<u>read me</u>')).toBeVisible();
+		expect(document.querySelector('img, b, i, u, [onerror]')).toBeNull();
 	});
 
 	it('leaves out ZIP entries and carved files, which have their own tools', async () => {

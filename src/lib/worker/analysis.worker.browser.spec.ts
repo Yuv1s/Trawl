@@ -1807,6 +1807,58 @@ describe('a file built to get in the way', () => {
 		expect(allFindings(response.nested?.roots ?? [])).toContain(REAL);
 	});
 
+	describe('a QR code', () => {
+		const SAYS = 'flag{square}';
+		const ROWS =
+			'1fd97f 104941 17555d 17525d 175c5d 104041 1fd57f 000c00 1e549d 1d2599 14fdeb 0d893b 1bc262 001678 1fc838 104f9c 17498e 175faa 175b48 1058f1 1fdacc'
+				.split(' ')
+				.map((row) => parseInt(row, 16));
+		const SIDE = (ROWS.length + 8) * 4;
+
+		/** The code four pixels to a square, in the colours a dark and a light square get. */
+		function drawn(dark: number[], light: number[]): Uint8Array {
+			return Uint8Array.from(
+				Array.from({ length: SIDE * SIDE }, (_, i) => {
+					const [x, y] = [((i % SIDE) >> 2) - 4, (Math.floor(i / SIDE) >> 2) - 4];
+					return x >= 0 && (ROWS[y] >> (20 - x)) & 1 ? dark : light;
+				}).flat()
+			);
+		}
+
+		const codes = (response: Awaited<ReturnType<typeof analyse>>) =>
+			(response.nested?.roots ?? []).filter((node) => node.source === 'code');
+
+		it('is read as it looks, and in one bit of one colour', async () => {
+			const plain = await analyse(encodePng(SIDE, SIDE, 2, drawn([20, 20, 20], [240, 240, 240])));
+			expect(codes(plain)).toMatchObject([
+				{ name: 'QR code in the picture', status: 'analysed', says: SAYS, size: SAYS.length }
+			]);
+			expect(allFindings(plain.nested?.roots ?? [])).toContain(SAYS);
+
+			const hidden = await analyse(encodePng(SIDE, SIDE, 2, drawn([80, 91, 100], [80, 90, 100])));
+			expect(codes(hidden).map(({ name, says }) => [name, says])).toEqual([
+				['QR code in green bit 0', SAYS]
+			]);
+		});
+
+		it.each(['image/jpeg', 'image/webp'])('is read from %s, inside a ZIP too', async (type) => {
+			const canvas = new OffscreenCanvas(SIDE, SIDE);
+			const pixels = drawn([20, 20, 20, 255], [240, 240, 240, 255]);
+			canvas
+				.getContext('2d')!
+				.putImageData(new ImageData(new Uint8ClampedArray(pixels), SIDE, SIDE), 0, 0);
+			const file = new Uint8Array(await (await canvas.convertToBlob({ type })).arrayBuffer());
+
+			expect(codes(await analyse(file)).map((node) => node.says)).toEqual([SAYS]);
+			const zipped = await analyse(zipFile([{ name: 'photo', data: file }]));
+			const entry = zipped.nested?.roots.find((node) => node.name === 'photo');
+			expect(entry?.children.map(({ source, says }) => [source, says])).toContainEqual([
+				'code',
+				SAYS
+			]);
+		});
+	});
+
 	it('reads what a paste hides, down to the spaces it ends with', async () => {
 		const hiddenOf = async (text: string) => {
 			const response = await send({ kind: 'peel', id: 1, text, flagTags: 'flag' });

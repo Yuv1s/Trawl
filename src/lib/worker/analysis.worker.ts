@@ -7,6 +7,8 @@ import init, {
 	file_survey,
 	find_flags_for_tags,
 	hidden_text,
+	gif_codes,
+	picture_codes,
 	identify_format,
 	inflate_stream,
 	png_dimensions,
@@ -215,6 +217,10 @@ const TOO_DEEP = `more than ${RECURSION_MAX_DEPTH} levels down`;
  *  claim to inflate to anything. */
 const ROOT_PIXEL_LIMIT = 256 << 20;
 const CHILD_PIXEL_LIMIT = 32 << 20;
+/** The largest picture the browser is asked to decode, and what it is drawn down to: a code fills
+ *  far more of a photo than one point in four. */
+const BROWSER_PIXELS = 100_000_000;
+const DRAWN_PIXELS = 4_000_000;
 
 /** The whole stream for one combination, not the preview the sweep quoted. */
 const EXTRACT_LIMIT = 1 << 20;
@@ -600,6 +606,10 @@ const NESTED_CHARS = 1 << 20;
 /** Longest a name, a reason or a detector runs, since each can quote the file. */
 const NAME_LENGTH = 160;
 const FINDING_LENGTH = 512;
+/** What is shown of a message beside its name. Its whole text is searched. */
+const SAYS_LENGTH = 200;
+/** Codes in a picture that are each followed by themselves. */
+const CODES_APART = 4;
 /** Longest a node's damage runs: what opening it said, then up to three of its readers. */
 const DAMAGE_LENGTH = 4 * NAME_LENGTH;
 
@@ -704,6 +714,8 @@ type NodeItem = {
 	open: () => Opening;
 	/** What was enciphered, to tell the flags a key brought out from those there already. */
 	original?: Uint8Array;
+	/** What it says, for a message short enough to show beside its name. */
+	says?: string;
 	/** Bytes charged when it was extracted, before its turn came. */
 	held?: number;
 	/** Set on an encrypted ZIP entry, which waits for a password instead of being opened. */
@@ -740,15 +752,23 @@ type Lead = {
 	size?: number;
 	/** What its reader already said went wrong with it, such as a PDF stream cut short. */
 	damage?: string;
+	says?: string;
 	extract: (limit: number) => Uint8Array;
 };
 
 /** A stream already extracted, waiting to be hung under the node it came from. */
-type Stream = Pick<NodeItem, 'name' | 'source' | 'size' | 'refused' | 'held' | 'open'>;
+type Stream = Pick<NodeItem, 'name' | 'source' | 'size' | 'refused' | 'says' | 'held' | 'open'>;
 
 /** Streams followed from one file. The sweep's own gate comes first; this bounds the noise. */
 const STREAMS_FOLLOWED = 16;
-const STREAM_SOURCES: NestedArtifact['source'][] = ['lsb', 'jpeg', 'palette', 'audio', 'hidden'];
+const STREAM_SOURCES: NestedArtifact['source'][] = [
+	'lsb',
+	'jpeg',
+	'palette',
+	'audio',
+	'hidden',
+	'code'
+];
 
 /** A string the walk hands to Mantis. */
 type ProbeItem = {
@@ -1124,6 +1144,7 @@ class Walk {
 			depth: item.parent.depth + 1,
 			status,
 			reason: cut(reason, NAME_LENGTH),
+			says: item.says,
 			findings: [],
 			children: []
 		});
@@ -1176,6 +1197,7 @@ class Walk {
 		this.charsLeft -=
 			artifact.name.length +
 			(artifact.reason?.length ?? 0) +
+			(artifact.says?.length ?? 0) +
 			(artifact.damage?.length ?? 0) +
 			(artifact.format?.length ?? 0);
 		return artifact;
@@ -1455,11 +1477,11 @@ class Walk {
 		const siblings = new SeenBytes<string>();
 		const kept: Stream[] = (this.loose = []);
 		for (const [rank, lead] of ranked.entries()) {
-			const { source } = lead;
+			const { source, says } = lead;
 			const name = cut(lead.name, NAME_LENGTH);
 			if (rank >= STREAMS_FOLLOWED) {
 				const refused = `past the ${STREAMS_FOLLOWED} streams followed from one file`;
-				kept.push({ name, source, size: 0, refused, open: () => null });
+				kept.push({ name, source, size: 0, refused, says, open: () => null });
 				continue;
 			}
 			let opening: Opening;
@@ -1474,13 +1496,13 @@ class Walk {
 				if (earlier !== undefined) {
 					this.expandedBytes -= bytes.length;
 					const refused = `duplicate of ${earlier}`;
-					kept.push({ name, source, size: bytes.length, refused, open: () => null });
+					kept.push({ name, source, size: bytes.length, refused, says, open: () => null });
 					continue;
 				}
 				await siblings.add(bytes, origin ? `${origin} / ${name}` : name);
 			}
 			const held = opening && 'bytes' in opening ? opening.bytes.length : 0;
-			kept.push({ name, source, size: held, held, open: () => opening });
+			kept.push({ name, source, size: held, says, held, open: () => opening });
 		}
 		return kept;
 	}
@@ -1764,25 +1786,122 @@ function leadsOf(
 	return leads;
 }
 
-/** Messages in the characters of a text nobody sees. */
-function hiddenIn(bytes: Uint8Array): { method: string; bytes: Uint8Array }[] {
-	const packed = hidden_text(bytes);
+/** Messages Rust found, taken out of the one buffer they came in. */
+function messagesIn<T>(packed: Uint8Array): (T & { bytes: Uint8Array })[] {
 	let at = 4 + new DataView(packed.buffer, packed.byteOffset, 4).getUint32(0, true);
-	const found: { method: string; size: number }[] = JSON.parse(
+	const found: (T & { size: number })[] = JSON.parse(
 		new TextDecoder().decode(packed.subarray(4, at))
 	);
-	return found.map(({ method, size }) => ({ method, bytes: packed.slice(at, (at += size)) }));
+	return found.map((one) => ({ ...one, bytes: packed.slice(at, (at += one.size)) }));
 }
 
-function hiddenLeads(bytes: Uint8Array): Lead[] {
-	return hiddenIn(bytes).map(({ method, bytes: message }) => ({
-		name: `text hidden in ${method}`,
-		source: 'hidden',
+/** Messages in the characters of a text nobody sees. */
+function hiddenIn(bytes: Uint8Array): { method: string; bytes: Uint8Array }[] {
+	return messagesIn<{ method: string }>(hidden_text(bytes));
+}
+
+function messageLead(name: string, source: 'hidden' | 'code', message: Uint8Array): Lead {
+	const says = new TextDecoder().decode(message.subarray(0, SAYS_LENGTH * 4));
+	return {
+		name,
+		source,
 		signature: true,
 		readable: message.length,
 		size: message.length,
+		says: cut(says, SAYS_LENGTH),
 		extract: (limit) => message.subarray(0, limit)
-	}));
+	};
+}
+
+function hiddenLeads(bytes: Uint8Array): Lead[] {
+	return hiddenIn(bytes).map(({ method, bytes: message }) =>
+		messageLead(`text hidden in ${method}`, 'hidden', message)
+	);
+}
+
+/** What the QR codes and barcodes in a picture say. The browser decodes a JPEG or a WebP. */
+async function codeLeads(
+	bytes: Uint8Array,
+	format: string | null,
+	image: DecodedPixels | null
+): Promise<Lead[]> {
+	let packed: Uint8Array;
+	if (format === 'GIF image') packed = gif_codes(bytes);
+	else if (image) packed = image.codes();
+	else {
+		const pixels = jpegPixels(bytes) || webpPixels(bytes);
+		// A header can ask for more than there is memory for.
+		if (pixels === 0 || pixels > BROWSER_PIXELS) return [];
+		try {
+			const drawn = await browserPixels(bytes);
+			packed = picture_codes(new Uint8Array(drawn.data.buffer), drawn.width, drawn.height);
+		} catch {
+			// A damaged picture is reported by its own reader.
+			return [];
+		}
+	}
+	const codes = messagesIn<{ kind: string; place: string }>(packed);
+	// A sheet of them would crowd out what else the picture hides.
+	if (codes.length > CODES_APART) {
+		const lines = codes.flatMap(({ bytes: message }) => [message, Uint8Array.of(10)]);
+		const all = new Uint8Array(await new Blob(lines as BlobPart[]).arrayBuffer());
+		return [messageLead(`${codes.length} codes in the picture`, 'code', all)];
+	}
+	return codes.map(({ kind, place, bytes: message }) =>
+		messageLead(`${kind} in ${place}`, 'code', message)
+	);
+}
+
+/** How many pixels a JPEG's frame header asks for, or 0 for anything else. */
+function jpegPixels(bytes: Uint8Array): number {
+	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return 0;
+	for (let at = 2; at + 9 <= bytes.length && bytes[at] === 0xff;) {
+		const marker = bytes[at + 1];
+		if (marker === 0xff) {
+			at += 1;
+			continue;
+		}
+		// These carry no length, and have no place before the frame header.
+		if (marker <= 0x01 || (marker >= 0xd0 && marker <= 0xd9)) return 0;
+		// Every frame header but the tables that share its range.
+		if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+			return ((bytes[at + 5] << 8) | bytes[at + 6]) * ((bytes[at + 7] << 8) | bytes[at + 8]);
+		}
+		at += 2 + ((bytes[at + 2] << 8) | bytes[at + 3]);
+	}
+	return 0;
+}
+
+/** How many pixels a WebP says it has, or 0 for anything else. */
+function webpPixels(bytes: Uint8Array): number {
+	const start = new TextDecoder('latin1').decode(bytes.subarray(0, 16));
+	if (bytes.length < 30 || !start.startsWith('RIFF') || start.slice(8, 12) !== 'WEBP') return 0;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+	const at = (offset: number, bits: number) => view.getUint32(offset, true) & ((1 << bits) - 1);
+	switch (start.slice(12)) {
+		case 'VP8X':
+			return (at(24, 24) + 1) * ((view.getUint32(26, true) >>> 8) + 1);
+		case 'VP8L':
+			return (at(21, 14) + 1) * (((view.getUint32(21, true) >>> 14) & 0x3fff) + 1);
+		case 'VP8 ':
+			return at(26, 14) * (view.getUint16(28, true) & 0x3fff);
+		default:
+			return 0;
+	}
+}
+
+async function browserPixels(bytes: Uint8Array): Promise<ImageData> {
+	const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+	try {
+		const scale = Math.min(1, Math.sqrt(DRAWN_PIXELS / (bitmap.width * bitmap.height)));
+		const width = Math.max(1, Math.round(bitmap.width * scale));
+		const height = Math.max(1, Math.round(bitmap.height * scale));
+		const context = new OffscreenCanvas(width, height).getContext('2d')!;
+		context.drawImage(bitmap, 0, 0, width, height);
+		return context.getImageData(0, 0, width, height);
+	} finally {
+		bitmap.close();
+	}
 }
 
 /** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
@@ -1990,6 +2109,7 @@ async function readNode(
 			size: bytes.length,
 			depth,
 			status: 'analysed',
+			says: item.says,
 			findings: [],
 			damage: opened ? cut(opened, DAMAGE_LENGTH) : undefined,
 			children: []
@@ -2080,12 +2200,19 @@ async function readNode(
 
 	// The image is let go once its streams are out.
 	let streams: Stream[];
+	let codes: Lead[] = [];
 	try {
+		try {
+			codes = await codeLeads(bytes, survey.format, image);
+		} catch (error: unknown) {
+			failed('the QR code and barcode reader', error);
+		}
 		const swept = { sweep, jpeg, paletteStego, audio };
 		streams = await walk.streams(depth, origin, [
 			...leadsOf(bytes, pixels.inflated, image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap),
-			...hiddenLeads(bytes)
+			...hiddenLeads(bytes),
+			...codes
 		]);
 	} finally {
 		image?.free();
@@ -2343,6 +2470,7 @@ async function readNode(
 		size: bytes.length,
 		depth,
 		status: 'analysed',
+		says: item.says,
 		findings: [],
 		damage: damage ? cut(damage, DAMAGE_LENGTH) : undefined,
 		children: []
@@ -2579,6 +2707,13 @@ async function analyseRoot(
 
 	// The walk comes last and is held apart: what it opens can be built to take as long as
 	// it is given, and a failure part way through costs what it had not reached yet.
+	let codes: Lead[] = [];
+	try {
+		// Before the walk, whose clock is for the files it follows.
+		codes = await codeLeads(bytes, survey.format, held.image);
+	} catch {
+		crashed.push('QR code and barcode');
+	}
 	const walk = new Walk(flagTags);
 	if (sqlite?.filesCapped) walk.capped = true;
 	// No child can be longer than the budget, so a root past it could match nothing.
@@ -2601,7 +2736,8 @@ async function analyseRoot(
 		const streams = await walk.streams(0, '', [
 			...leadsOf(bytes, pixels.inflated, held.image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap),
-			...hiddenLeads(bytes)
+			...hiddenLeads(bytes),
+			...codes
 		]);
 		walk.follow(top, '', bytes, { survey, structure, zip, pdf, sqlite, streams }, true);
 		await walk.run(known);

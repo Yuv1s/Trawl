@@ -43,6 +43,9 @@
 							<span class="chip flagged">{beneath} finding{beneath === 1 ? '' : 's'} beneath</span>
 						{/if}
 					</span>
+					{#if node.says}
+						<span class="says">{node.says}</span>
+					{/if}
 					{#if node.damage}
 						<span class="damage">{node.damage}</span>
 					{/if}
@@ -117,6 +120,14 @@
 		color: var(--signal);
 		border-color: var(--signal);
 		white-space: nowrap;
+	}
+
+	.says {
+		grid-column: 1 / -1;
+		font-family: var(--mono);
+		font-size: var(--t-data);
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
 	}
 
 	.damage {

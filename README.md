@@ -47,6 +47,7 @@ up when you look at the sound, and Morse and DTMF tones get decoded. JPEGs get
 their compressed numbers read directly, because that is where JPEG payloads live.
 Images with a palette get the choices between duplicate colours read back. Animated
 GIFs are read frame by frame, along with the difference between each pair of frames.
+QR codes and barcodes are read too, even one drawn only in a single bit layer or frame.
 
 Some files hide things in their structure, so Trawl reads these formats the way
 their own software does and then looks at what that software skips:

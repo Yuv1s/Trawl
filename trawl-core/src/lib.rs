@@ -10,6 +10,7 @@ pub mod binary;
 pub mod bmp;
 pub mod bytes;
 pub mod bzip2;
+pub mod codes;
 pub mod combine;
 pub mod cuttlefish;
 pub mod elf;
@@ -61,6 +62,13 @@ impl DecodedPixels {
     pub fn new(file: &[u8], inflated: &[u8]) -> Result<DecodedPixels, JsError> {
         let raster = pixels::decode(file, inflated).map_err(|e| JsError::new(&e))?;
         Ok(Self { raster })
+    }
+
+    /// QR codes and barcodes in the picture and in each of its bit planes, packed: see
+    /// `codes::packed`.
+    pub fn codes(&self) -> Vec<u8> {
+        let pixels::Raster { rgba, width, height, has_alpha, .. } = &self.raster;
+        codes::packed(codes::in_picture(rgba, *width, *height, *has_alpha))
     }
 
     /// Rows that could be decoded, which a damaged file can leave short of `declared_rows`.
@@ -399,6 +407,18 @@ pub fn mantis_packed_pass(data: &[u8], tags: &str, remaining_depth: usize) -> Ve
 #[wasm_bindgen]
 pub fn hidden_text(data: &[u8]) -> Vec<u8> {
     hidden::packed(data)
+}
+
+/// QR codes and barcodes in a GIF's frames and the differences between them, packed.
+#[wasm_bindgen]
+pub fn gif_codes(file: &[u8]) -> Vec<u8> {
+    codes::packed(codes::in_gif(file))
+}
+
+/// QR codes and barcodes in a picture the browser decoded, packed.
+#[wasm_bindgen]
+pub fn picture_codes(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    codes::packed(codes::in_photo(rgba, width, height))
 }
 
 /// AES-CBC decryptions the file decrypts to readable text, as JSON.
