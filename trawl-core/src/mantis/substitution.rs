@@ -32,8 +32,8 @@ fn indices(data: &[u8]) -> Vec<u8> {
 
 /// Trigram weight of the ciphertext read through a key, without decrypting it.
 ///
-/// The hot loop. A solve calls this a few hundred thousand times, so it maps and
-/// scores in one pass and allocates nothing.
+/// Read once at the start of each climb. The swaps after that are scored by
+/// [`weight_of`], which is the hot loop.
 fn weight_under(cipher: &[u8], key: &[u8; 26]) -> u32 {
     if cipher.len() < 3 {
         return 0;
@@ -83,20 +83,48 @@ fn by_frequency(cipher: &[u8]) -> [u8; 26] {
     key
 }
 
+/// The trigrams holding either letter of each pair, pairs in the order [`climb`] swaps them.
+///
+/// A swap leaves every other trigram as it was.
+fn touched(cipher: &[u8]) -> Vec<Vec<[u8; 3]>> {
+    (0..26u8)
+        .flat_map(|a| (a + 1..26).map(move |b| (a, b)))
+        .map(|(a, b)| {
+            cipher
+                .array_windows::<3>()
+                .filter(|trigram| trigram.contains(&a) || trigram.contains(&b))
+                .copied()
+                .collect()
+        })
+        .collect()
+}
+
+fn weight_of(trigrams: &[[u8; 3]], key: &[u8; 26]) -> u32 {
+    trigrams
+        .iter()
+        .map(|&[x, y, z]| {
+            let [x, y, z] = [x, y, z].map(|letter| key[letter as usize] as usize);
+            ngram::cell((x * 26 + y) * 26 + z)
+        })
+        .sum()
+}
+
 /// Walks one key uphill until no single swap improves it.
-fn climb(cipher: &[u8], key: &mut [u8; 26]) -> u32 {
+fn climb(cipher: &[u8], touched: &[Vec<[u8; 3]>], key: &mut [u8; 26]) -> u32 {
     let mut best = weight_under(cipher, key);
 
     loop {
         let mut improved = false;
 
+        let mut pairs = touched.iter();
         for a in 0..26 {
-            for b in (a + 1)..26 {
+            for (b, trigrams) in (a + 1..26).zip(&mut pairs) {
+                let before = weight_of(trigrams, key);
                 key.swap(a, b);
-                let score = weight_under(cipher, key);
+                let after = weight_of(trigrams, key);
 
-                if score > best {
-                    best = score;
+                if after > before {
+                    best += after - before;
                     improved = true;
                 } else {
                     key.swap(a, b);
@@ -195,7 +223,7 @@ const MIN_LETTERS: usize = 150;
 /// Most letters a climb reads.
 ///
 /// A key has only 26 choices in it, and a couple of thousand letters is far more
-/// than it takes to settle them, while every swap of every restart reads all of them.
+/// than it takes to settle them, while every swap of every restart reads each trigram it touches.
 /// Past this the climb only gets slower, reaching a minute on a long paste. The key it
 /// finds is then applied to the whole text.
 const MAX_CLIMBED: usize = 2048;
@@ -243,12 +271,13 @@ pub fn solve(data: &[u8]) -> Option<Candidate> {
     let mut rng = Rng::seeded(cipher);
     let mut key = by_frequency(cipher);
 
-    let mut top = climb(cipher, &mut key);
+    let touched = touched(cipher);
+    let mut top = climb(cipher, &touched, &mut key);
     let mut best = key;
 
     for _ in 1..RESTARTS {
         shuffle(&mut rng, &mut key);
-        let score = climb(cipher, &mut key);
+        let score = climb(cipher, &touched, &mut key);
 
         if score > top {
             top = score;

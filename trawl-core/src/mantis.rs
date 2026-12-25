@@ -116,19 +116,22 @@ fn word_fit(data: &[u8]) -> f32 {
     let mut known = 0f32;
 
     for token in text.split_whitespace() {
-        let word: String = token
-            .chars()
-            .filter(|c| c.is_ascii_alphabetic())
-            .flat_map(|c| c.to_lowercase())
-            .collect();
-
-        if word.is_empty() {
-            continue;
+        // As long as the longest common word. This runs for every key an attack tries.
+        let mut word = [0u8; 5];
+        let mut length = 0;
+        for letter in token.bytes().filter(u8::is_ascii_alphabetic) {
+            if let Some(slot) = word.get_mut(length) {
+                *slot = letter.to_ascii_lowercase();
+            }
+            length += 1;
         }
 
-        total += word.len() as f32;
-        if COMMON.contains(&word.as_str()) {
-            known += word.len() as f32;
+        total += length as f32;
+        if word
+            .get(..length)
+            .is_some_and(|word| COMMON.iter().any(|common| common.as_bytes() == word))
+        {
+            known += length as f32;
         }
     }
 

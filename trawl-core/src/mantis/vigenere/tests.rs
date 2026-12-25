@@ -677,3 +677,15 @@ fn probe_stacked_status() {
         }
     }
 }
+
+#[test]
+fn the_quick_climb_lands_where_the_full_one_does() {
+    for (letters, length) in [
+        (0, 1), (1, 1), (2, 1), (2, 2), (3, 1), (4, 2), (4, 3), (7, 2), (24, 3), (61, 7), (90, 40), (401, 37),
+    ] {
+        let cipher = &indices(&encipher(&sample(letters, 7), b"qzkvwtr"))[..letters];
+        let start: Vec<u8> = random_key(length, 11).iter().map(|b| b - b'a').collect();
+        let (key, weight) = climb(&start, |key| weight_under(cipher, key) as f64);
+        assert_eq!(climb_trigrams(cipher, &start), (key, weight as u32), "{letters} letters, key of {length}");
+    }
+}

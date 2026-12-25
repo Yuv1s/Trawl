@@ -84,6 +84,25 @@ fn apply(letters: &[u8], key: &Key) -> Vec<u8> {
         .collect()
 }
 
+/// Trigram weight of `letters` carried through `key`, without writing them out.
+fn weight_under(letters: &[u8], key: &Key) -> u32 {
+    let [a, b, c, d] = key.map(usize::from);
+    let mut before: Option<[usize; 2]> = None;
+    let mut total = 0;
+
+    for &[p0, p1] in letters.as_chunks::<2>().0 {
+        let (p0, p1) = (usize::from(p0), usize::from(p1));
+        let pair = [(a * p0 + b * p1) % 26, (c * p0 + d * p1) % 26];
+        if let Some([x, y]) = before {
+            total += ngram::cell((x * 26 + y) * 26 + pair[0]);
+            total += ngram::cell((y * 26 + pair[0]) * 26 + pair[1]);
+        }
+        before = Some(pair);
+    }
+
+    total
+}
+
 /// Enciphers letters-only plaintext under `key`. Case, spaces and punctuation
 /// are not carried through: a block cipher needs whole blocks, and a gap in
 /// one is not the gap the key was built for.
@@ -178,14 +197,12 @@ pub fn solve(data: &[u8]) -> Option<Candidate> {
     let before = ngram::fitness(data);
     let identity: Key = [1, 0, 0, 1];
 
+    // By weight, since fitness stops at one and would call two strong keys a tie.
     let winner = invertible_keys()
         .into_iter()
         .filter(|(key, _)| key != &identity)
-        .map(|(key, undo)| {
-            let preview: Vec<u8> = apply(sample, &undo).iter().map(|&x| b'A' + x).collect();
-            (key, undo, ngram::fitness(&preview))
-        })
-        .fold(None::<(Key, Key, f32)>, |best, next| match best {
+        .map(|(key, undo)| (key, undo, weight_under(sample, &undo)))
+        .fold(None::<(Key, Key, u32)>, |best, next| match best {
             Some(current) if current.2 >= next.2 => Some(current),
             _ => Some(next),
         })?;

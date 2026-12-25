@@ -101,13 +101,28 @@ const EVIDENCE: f32 = 45.0;
 /// Scaled by how many letters went into it. A caller comparing two candidates
 /// wants the trigram evidence to decide only when there is some.
 pub fn fitness(data: &[u8]) -> f32 {
-    let letters = letters(data);
-    if letters.len() < 3 {
+    fitness_of(data.iter().copied())
+}
+
+/// [`fitness`] of text read in some other order, without writing it out first.
+pub fn fitness_of(data: impl Iterator<Item = u8>) -> f32 {
+    let mut total = 0u32;
+    let mut cell = 0usize;
+    let mut letters = 0usize;
+
+    for letter in data.filter(u8::is_ascii_alphabetic) {
+        cell = (cell % 676) * 26 + (letter.to_ascii_uppercase() - b'A') as usize;
+        letters += 1;
+        if letters > 2 {
+            total += TABLE[cell] as u32;
+        }
+    }
+    if letters < 3 {
         return 0.0;
     }
 
-    let mean = weight(&letters) as f32 / (letters.len() - 2) as f32;
-    let confidence = (letters.len() as f32 / EVIDENCE).min(1.0);
+    let mean = total as f32 / (letters - 2) as f32;
+    let confidence = (letters as f32 / EVIDENCE).min(1.0);
 
     ((mean - NOISE) / (ENGLISH - NOISE)).clamp(0.0, 1.0) * confidence
 }

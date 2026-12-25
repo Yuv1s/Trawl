@@ -356,6 +356,60 @@ fn climb(start: &[u8], score: impl Fn(&[u8]) -> f64) -> (Vec<u8>, f64) {
     }
 }
 
+/// [`climb`] by trigrams, scoring only the ones a key letter reaches.
+///
+/// Every other trigram reads the same whichever shift that letter takes, so it cannot
+/// change which shift wins.
+fn climb_trigrams(letters: &[u8], start: &[u8]) -> (Vec<u8>, u32) {
+    let mut key = start.to_vec();
+    let mut best = weight_under(letters, &key);
+    let length = key.len();
+
+    loop {
+        let mut improved = false;
+
+        for at in 0..length {
+            let mut totals = [0u32; 26];
+
+            for touched in (at..letters.len()).step_by(length) {
+                for first in touched.saturating_sub(2)..=touched {
+                    let Some(trigram) = letters.get(first..first + 3) else {
+                        break;
+                    };
+                    // On a key shorter than a trigram one letter reaches the same trigram
+                    // twice, and it is counted from the first place it does.
+                    let column = |step: usize| (first + step) % length;
+                    if (first..touched).any(|earlier| earlier % length == at) {
+                        continue;
+                    }
+                    for (shift, total) in totals.iter_mut().enumerate() {
+                        let cell = (0..3).fold(0, |cell, step| {
+                            let turn = if column(step) == at { shift as u8 } else { key[column(step)] };
+                            cell * 26 + ((trigram[step] + 26 - turn) % 26) as usize
+                        });
+                        *total += ngram::cell(cell);
+                    }
+                }
+            }
+
+            let before = totals[key[at] as usize];
+            let mut top = before;
+            for (shift, &total) in totals.iter().enumerate() {
+                if total > top {
+                    top = total;
+                    key[at] = shift as u8;
+                    improved = true;
+                }
+            }
+            best += top - before;
+        }
+
+        if !improved {
+            return (key, best);
+        }
+    }
+}
+
 /// Column depth below which counting stops being enough and climbing earns its
 /// cost.
 ///
@@ -733,11 +787,6 @@ fn best_of_length(
         vec![0u8; length]
     };
 
-    // Trigrams drive the climb at every length. They are an integer sum over a
-    // slice, so restarts are affordable, and on anything but the shortest text
-    // they land on the same key a fuller score would.
-    let by_trigram = |key: &[u8]| weight_under(letters, key) as f64;
-
     // Words decide where trigrams provably cannot: see [`WORDS_BELOW`]. Reading
     // them costs far more than an integer sum, so this runs only on the lengths
     // that need it, and only ever against keys of one length, where the bias
@@ -756,12 +805,15 @@ fn best_of_length(
         return counted.iter().map(|shift| b'a' + shift).collect();
     }
 
-    let (mut best, mut top) = climb(&counted, by_trigram);
+    // Trigrams drive the climb at every length. They are an integer sum over a
+    // slice, so restarts are affordable, and on anything but the shortest text
+    // they land on the same key a fuller score would.
+    let (mut best, mut top) = climb_trigrams(letters, &counted);
     let mut seen = vec![best.clone()];
 
     for _ in 0..CLIMB_RESTARTS {
         let start: Vec<u8> = (0..length).map(|_| (rng.next() % 26) as u8).collect();
-        let (key, here) = climb(&start, by_trigram);
+        let (key, here) = climb_trigrams(letters, &start);
 
         if !seen.contains(&key) {
             seen.push(key.clone());

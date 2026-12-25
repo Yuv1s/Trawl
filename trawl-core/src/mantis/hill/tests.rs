@@ -94,3 +94,14 @@ fn probe_bar() {
         "plain {plain_score:.3}  hill {hill_score:.3}  affine {affine_score:.3}  substitution {subst_score:.3}"
     );
 }
+
+#[test]
+fn a_key_is_weighed_without_writing_its_letters_out() {
+    for length in [0, 2, 4, 60] {
+        let letters = &prepare(PROSE)[..length];
+        for (key, _) in invertible_keys().into_iter().step_by(1999) {
+            let written: Vec<u8> = apply(letters, &key).iter().map(|&x| b'A' + x).collect();
+            assert_eq!(weight_under(letters, &key), ngram::weight(&written), "{key:?} on {length}");
+        }
+    }
+}

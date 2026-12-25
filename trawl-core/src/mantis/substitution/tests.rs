@@ -144,13 +144,13 @@ fn measure_separation() {
     fn climbed(text: &[u8]) -> f32 {
         let cipher = indices(text);
         let mut key = by_frequency(&cipher);
-        let mut top = climb(&cipher, &mut key);
+        let mut top = climb(&cipher, &touched(&cipher), &mut key);
         let mut best = key;
         let mut rng = Rng::seeded(&cipher);
 
         for _ in 1..RESTARTS {
             shuffle(&mut rng, &mut key);
-            let score = climb(&cipher, &mut key);
+            let score = climb(&cipher, &touched(&cipher), &mut key);
             if score > top {
                 top = score;
                 best = key;
@@ -204,13 +204,13 @@ fn probe_restarts() {
     fn exact(clean: &[u8], key: &[u8; 26], restarts: usize, salt: u64) -> bool {
         let cipher = indices(&encipher(clean, key));
         let mut work = by_frequency(&cipher);
-        let mut top = climb(&cipher, &mut work);
+        let mut top = climb(&cipher, &touched(&cipher), &mut work);
         let mut best = work;
         let mut rng = Rng(0x9e3779b97f4a7c15 ^ salt.wrapping_mul(0x100000001b3) | 1);
 
         for _ in 1..restarts {
             shuffle(&mut rng, &mut work);
-            let score = climb(&cipher, &mut work);
+            let score = climb(&cipher, &touched(&cipher), &mut work);
             if score > top {
                 top = score;
                 best = work;
@@ -235,6 +235,23 @@ fn probe_restarts() {
                 })
                 .count();
             println!("{length:7}   {restarts:8}   {hits:2}");
+        }
+    }
+}
+
+#[test]
+fn a_swap_is_scored_by_the_trigrams_it_touches() {
+    let cipher = indices(&noise(400, 5));
+    let touched = touched(&cipher);
+    let mut key = by_frequency(&cipher);
+    let score = climb(&cipher, &touched, &mut key);
+    assert_eq!(score, weight_under(&cipher, &key));
+
+    for a in 0..26 {
+        for b in (a + 1)..26 {
+            key.swap(a, b);
+            assert!(weight_under(&cipher, &key) <= score, "swapping {a} and {b} still helps");
+            key.swap(a, b);
         }
     }
 }

@@ -1092,3 +1092,10 @@ fn reads_a_polybius_message_without_over_peeling_it() {
     assert_eq!(text(&peel), "attackatdawn");
     assert_eq!(names(&peel), vec!["Polybius square"]);
 }
+
+#[test]
+fn words_are_matched_whole_and_whatever_their_case() {
+    assert_eq!(word_fit(b"THEIR, would"), 1.0);
+    assert_eq!(word_fit(b"theirs woulds 12 --"), 0.0);
+    assert_eq!(word_fit("th\u{e9}e".as_bytes()), 1.0);
+}

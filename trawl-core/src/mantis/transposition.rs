@@ -400,6 +400,17 @@ fn build_wide_order(data: &[u8], width: usize, budget: &mut usize) -> Option<Can
         })
 }
 
+/// Trigram fitness of a full grid read under `order`. Its columns are all one height.
+fn grid_fitness(data: &[u8], order: &[usize]) -> f32 {
+    let rows = data.len() / order.len();
+    let mut starts = vec![0; order.len()];
+    for (chunk, &column) in order.iter().enumerate() {
+        starts[column] = chunk * rows;
+    }
+
+    ngram::fitness_of((0..rows).flat_map(|row| starts.iter().map(move |start| data[start + row])))
+}
+
 /// How many of the beam's surviving arrangements are handed to [`refine`].
 ///
 /// The beam's own running trigram total is a guide, not a verdict, so the
@@ -434,14 +445,14 @@ fn refine(data: &[u8], mut order: Vec<usize>, budget: &mut usize) -> Candidate {
     let width = order.len();
 
     // Trigram fitness rather than the full plainness score while climbing:
-    // plainness also tokenises the text on whitespace and allocates a String
-    // per word to check it against the common-word list, which a hot loop
-    // trying every pair of columns cannot afford to do thousands of times.
+    // plainness also splits the text on whitespace and checks every word
+    // against the common-word list, which a hot loop trying every pair of
+    // columns cannot afford to do thousands of times.
     // Trigram fitness is the term that carries most of plainness's own
     // weight in the first place, so it steers the climb the same way at a
     // fraction of the cost; the full score is only computed once, on the
     // arrangement climbing settled on.
-    let mut best_score = ngram::fitness(&columnar_decipher(data, &order));
+    let mut best_score = grid_fitness(data, &order);
 
     loop {
         let mut improved = false;
@@ -454,7 +465,7 @@ fn refine(data: &[u8], mut order: Vec<usize>, budget: &mut usize) -> Candidate {
                 *budget -= data.len();
 
                 order.swap(a, b);
-                let found = ngram::fitness(&columnar_decipher(data, &order));
+                let found = grid_fitness(data, &order);
 
                 if found > best_score {
                     best_score = found;

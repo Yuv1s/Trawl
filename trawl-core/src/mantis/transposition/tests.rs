@@ -293,3 +293,14 @@ fn measures_hit_rate_by_width() {
         println!("width {width}: {hits}/{SEEDS} exact, {cleared_bar}/{SEEDS} cleared the bar at all");
     }
 }
+
+#[test]
+fn a_grid_is_scored_in_place_as_it_is_deciphered() {
+    for width in [3, 9, 14] {
+        let data = padded_for(width);
+        for seed in 1..6 {
+            let order = shuffled_order(width, seed);
+            assert_eq!(grid_fitness(&data, &order), ngram::fitness(&columnar_decipher(&data, &order)));
+        }
+    }
+}
