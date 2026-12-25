@@ -134,7 +134,7 @@ fn code_39(runs: &[usize], left: &mut usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::new();
-    for ten in runs[9..].chunks_exact(10) {
+    for ten in runs[9..].as_chunks::<10>().0.iter() {
         *left = left.checked_sub(CODE_39.len())?;
         match letter(&ten[1..])? {
             b'*' => return (out.len() > 1).then(|| full_ascii(&out).unwrap_or(out)),
@@ -194,8 +194,10 @@ fn ean(runs: &[usize]) -> Option<Vec<u8>> {
         let mut digits = Vec::new();
         let mut turned = 0u16;
         for four in runs[3..left]
-            .chunks_exact(4)
-            .chain(runs[right..].chunks_exact(4).take(half))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .chain(runs[right..].as_chunks::<4>().0.iter().take(half))
         {
             let back = [four[3], four[2], four[1], four[0]];
             let ahead = closest(four, &EAN).map(|d| (off_by(four, EAN[d]), d));

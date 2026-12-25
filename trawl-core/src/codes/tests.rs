@@ -59,7 +59,7 @@ fn a_code_drawn_in_one_bit_is_found_there() {
     let side = tones.width;
     // Brightness is taken up by the stripes.
     let mut rgba = painted(&tones, [0, 0, 8, 255], [0, 0, 0, 255]);
-    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         p[1] = if i / 5 % 2 == 0 { 200 } else { 10 };
     }
     assert_eq!(

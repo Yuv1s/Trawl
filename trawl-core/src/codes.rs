@@ -75,7 +75,9 @@ fn add(tones: &mut Tones, place: &str, left: &mut [usize; 2], out: &mut Vec<Foun
 /// would look on white.
 fn by_brightness(rgba: &[u8], width: usize, height: usize) -> Tones {
     let grey: Vec<u8> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let on_white = |c: u8| (c as u32 * p[3] as u32 + 255 * (255 - p[3] as u32)) / 255;
             ((on_white(p[0]) * 77 + on_white(p[1]) * 150 + on_white(p[2]) * 29) >> 8) as u8
@@ -137,7 +139,9 @@ pub fn in_picture(rgba: &[u8], width: usize, height: usize, has_alpha: bool) -> 
         let plane = (channel, bit);
         let repeats = |&other: &(usize, u8)| {
             let turned = at(rgba, plane) != at(rgba, other);
-            rgba.chunks_exact(4)
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| (at(p, plane) != at(p, other)) == turned)
         };
         if (planes.len() + 1) * width * height > PLANE_PIXELS {
@@ -147,7 +151,12 @@ pub fn in_picture(rgba: &[u8], width: usize, height: usize, has_alpha: bool) -> 
             continue;
         }
         planes.push(plane);
-        let dark = rgba.chunks_exact(4).map(|p| at(p, plane)).collect();
+        let dark = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| at(p, plane))
+            .collect();
         let place = format!("{} bit {bit}", ["red", "green", "blue", "alpha"][channel]);
         add(
             &mut Tones {
@@ -210,7 +219,9 @@ fn in_frames(
     }
     for (index, difference) in differences.iter().enumerate() {
         let dark = difference
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| p[..3] != [0; 3])
             .collect();
         let place = format!("what changes from frame {} to {}", index + 1, index + 2);

@@ -312,7 +312,9 @@ impl Symbol {
                 _ => ((x + y) % 2 + x * y % 3).is_multiple_of(2),
             };
             let words: Vec<u8> = order
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|eight| {
                     eight.iter().fold(0, |byte, &(x, y)| {
                         byte << 1 | (self.at(x, y) ^ flips(x, y)) as u8
