@@ -20,7 +20,9 @@
 //! the payload, and the connections are put back together.
 
 use crate::bytes;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+mod usb;
 
 /// Ceilings on what one reading carries, so a large capture cannot ask the
 /// browser to hold all of it. The true counts are reported alongside the capped
@@ -66,7 +68,8 @@ pub struct Conversation {
     pub bytes: usize,
 }
 
-/// One direction of a TCP connection, reassembled from its segments.
+/// One direction of a TCP connection, reassembled from its segments, or everything one USB
+/// endpoint sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stream {
     pub src: String,
@@ -121,6 +124,10 @@ pub struct Capture {
     /// True number of reassembled streams that carried payload.
     pub stream_count: usize,
     pub dns: Vec<DnsQuery>,
+    /// What was typed on each USB keyboard.
+    pub typed: Vec<usb::Typed>,
+    /// USB mice that moved, each of which [`drawing`] draws.
+    pub mice: Vec<String>,
     /// True when the reader stopped at [`MAX_PACKETS`] with more of the file to go.
     pub packets_capped: bool,
     /// True when the streams held more flags than are reported.
@@ -164,6 +171,8 @@ struct Frame {
     offset: usize,
     len: usize,
     timestamp: f64,
+    /// The byte order of the file around it, which a Linux USB header borrows.
+    le: bool,
 }
 
 /// The name a link type goes by, for the header line.
@@ -175,7 +184,7 @@ fn link_name(link_type: u16) -> &'static str {
         113 => "Linux cooked",
         127 => "802.11 radiotap",
         276 => "Linux cooked v2",
-        _ => "other",
+        _ => usb::link_name(link_type).unwrap_or("other"),
     }
 }
 
@@ -218,6 +227,7 @@ fn parse_pcap(data: &[u8]) -> Option<(Vec<Frame>, u16, usize, bool, bool)> {
             offset: body,
             len: incl,
             timestamp: ts_sec + ts_frac / if nanos { 1e9 } else { 1e6 },
+            le,
         });
         at = body + incl;
     }
@@ -287,6 +297,7 @@ fn enhanced_packet(
         offset: frame_at,
         len: incl,
         timestamp: ((ts_high << 32) | ts_low) as f64 / ticks,
+        le,
     };
     Some((frame, orig))
 }
@@ -363,6 +374,7 @@ fn parse_pcapng(data: &[u8]) -> Option<(Vec<Frame>, u16, usize, bool, bool)> {
                         offset: frame_at,
                         len: incl,
                         timestamp: 0.0,
+                        le,
                     });
                 }
             }
@@ -623,6 +635,27 @@ fn endpoint(ip: &str, port: u16) -> String {
 #[derive(Default)]
 struct Segments {
     parts: Vec<(u32, usize, usize)>,
+}
+
+impl Segments {
+    /// Adds bytes that follow the last ones, for a transport with no sequence numbers.
+    fn append(&mut self, at: usize, len: usize) {
+        let next = self
+            .parts
+            .last()
+            .map_or(0, |&(seq, _, len)| seq.wrapping_add(len as u32));
+        self.parts.push((next, at, len));
+    }
+}
+
+/// The two ends of a USB transfer, the sender first.
+fn usb_ends(packet: &usb::Packet) -> (String, String) {
+    let (device, host) = (packet.device.clone(), "host".to_string());
+    if packet.to_host {
+        (device, host)
+    } else {
+        (host, device)
+    }
 }
 
 /// Renders reassembled bytes to a short printable preview, control characters
@@ -976,8 +1009,29 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
     let first_ts = frames.first().map(|f| f.timestamp).unwrap_or(0.0);
     let mut last_ts = first_ts;
 
+    // USB endpoints a keyboard or a mouse could be reporting on.
+    let mut reporting: BTreeSet<String> = BTreeSet::new();
+
     for frame in &frames {
         last_ts = frame.timestamp;
+        if let Some(packet) = usb::packet(data, frame) {
+            let entry = protocols.entry(packet.kind.into()).or_default();
+            entry.0 += 1;
+            entry.1 += frame.len;
+            let (src, dst) = usb_ends(&packet);
+            let ends = (packet.device.clone(), "host".to_string(), packet.kind);
+            let conv = conversations.entry(ends).or_default();
+            conv.0 += 1;
+            conv.1 += frame.len;
+            if packet.len > 0 {
+                if packet.kind == "interrupt" && packet.to_host {
+                    reporting.insert(packet.device);
+                }
+                let segments = tcp.entry((src, 0, dst, 0)).or_default();
+                segments.append(packet.at, packet.len);
+            }
+            continue;
+        }
         let Some(d) = decode(data, frame) else {
             let entry = protocols.entry("other".into()).or_default();
             entry.0 += 1;
@@ -1020,6 +1074,24 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
             && let Some(payload) = data.get(d.payload_at..d.payload_at + d.payload_len)
         {
             dns_questions(payload, &mut dns);
+        }
+    }
+
+    let mut typed = Vec::new();
+    let mut mice = Vec::new();
+    let mut keys_left = usb::KEYS_KEPT;
+    for device in reporting {
+        if typed.len() + mice.len() == usb::DEVICES_READ {
+            break;
+        }
+        // Still searched as a stream below: other devices can send what looks like a mouse's
+        // reports.
+        let key = (device, 0, "host".to_string(), 0);
+        let reports = reports(data, &tcp[&key]);
+        if let Some(text) = usb::typed(&key.0, &reports, &mut keys_left) {
+            typed.push(text);
+        } else if usb::mouse(&reports).is_some() {
+            mice.push(key.0);
         }
     }
 
@@ -1117,21 +1189,27 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
         streams,
         stream_count,
         dns,
+        typed,
+        mice,
         packets_capped,
         flags_truncated,
         overlays_capped,
     })
 }
 
-/// One direction of a TCP connection laid out as [`read`] lays it out, up to `limit` bytes,
-/// where `read` shows a window of it. Named by the endpoints `read` gave it.
-pub fn stream(data: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
-    let Some((frames, ..)) = parse_pcap(data).or_else(|| parse_pcapng(data)) else {
-        return Vec::new();
-    };
+/// The segments of one direction, named by the endpoints [`read`] gave it.
+fn segments_between(data: &[u8], src: &str, dst: &str) -> Segments {
     let mut segments = Segments::default();
+    let Some((frames, ..)) = parse_pcap(data).or_else(|| parse_pcapng(data)) else {
+        return segments;
+    };
     for frame in &frames {
-        if let Some(d) = decode(data, frame)
+        if let Some(packet) = usb::packet(data, frame) {
+            let (from, to) = usb_ends(&packet);
+            if packet.len > 0 && from == src && to == dst {
+                segments.append(packet.at, packet.len);
+            }
+        } else if let Some(d) = decode(data, frame)
             && d.transport == "TCP"
             && d.payload_len > 0
             && let Some(seq) = d.seq
@@ -1141,6 +1219,25 @@ pub fn stream(data: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
             segments.parts.push((seq, d.payload_at, d.payload_len));
         }
     }
+    segments
+}
+
+/// Each transfer of a USB endpoint on its own.
+fn reports<'a>(data: &'a [u8], segments: &Segments) -> Vec<&'a [u8]> {
+    let parts = segments.parts.iter();
+    parts.filter_map(|&(_, at, len)| data.get(at..at + len)).collect()
+}
+
+/// The path of a mouse [`read`] listed, as a BMP.
+pub fn drawing(data: &[u8], mouse: &str) -> Vec<u8> {
+    let segments = segments_between(data, mouse, "host");
+    usb::mouse(&reports(data, &segments)).map_or_else(Vec::new, |moves| usb::drawing(&moves))
+}
+
+/// One direction of a TCP connection laid out as [`read`] lays it out, up to `limit` bytes,
+/// where `read` shows a window of it. Named by the endpoints `read` gave it.
+pub fn stream(data: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
+    let segments = segments_between(data, src, dst);
     // shortcut: anchored as `read` anchors a full window, and `read` narrows its window only once
     // its 64 MiB of windows run low (over 250 flows). Exact would need the base in the JSON.
     reassemble(data, &segments, MAX_STREAM_BYTES, limit)
@@ -1266,6 +1363,34 @@ pub fn json(data: &[u8], tags: &[String]) -> String {
         out.push(',');
         push_field(&mut out, "type", &q.kind);
         out.push('}');
+    }
+    out.push_str("],");
+
+    push_string(&mut out, "typed");
+    out.push_str(":[");
+    for (i, t) in cap.typed.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        push_field(&mut out, "device", &t.device);
+        out.push(',');
+        push_field(&mut out, "text", &t.text);
+        if let Some(keys) = &t.keys {
+            out.push(',');
+            push_field(&mut out, "keys", keys);
+        }
+        out.push('}');
+    }
+    out.push_str("],");
+
+    push_string(&mut out, "mice");
+    out.push_str(":[");
+    for (i, mouse) in cap.mice.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_string(&mut out, mouse);
     }
     out.push_str("]}");
     out

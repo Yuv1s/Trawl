@@ -928,8 +928,11 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      Micro QR and tilted barcodes. Kanji in a QR code are not decoded; each shows as a mark.
      Work is capped, so a picture built to be slow can hide a code, and past 16 megapixels the top
      bits go unread
-   - USB captures in pcaps (USBPcap and Linux usbmon link types): keyboard reports typed back out,
-     mouse movement drawn. `link_name` in `trawl-core/src/pcap.rs` knows neither today
+   - done: USB captures in pcaps (USBPcap and Linux usbmon link types): keyboard reports typed back
+     out on a US layout, mouse movement drawn, and what a USB stick sent joined up and searched.
+     Report descriptors are not read, so tablets, mice that pack two distances into three bytes and
+     keyboards that send one bit per key are left as streams. A mouse in a capture inside another
+     file is not drawn. Tested on captures built by hand, not yet on one from a real device
    - MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker has
      no `AudioContext`) and handed to the spectrogram, Morse and DTMF. Lossy decoding destroys low
      bits, so the LSB sweep stays off for these

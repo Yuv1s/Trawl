@@ -594,6 +594,12 @@ pub fn pcap_stream(file: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
     pcap::stream(file, src, dst, limit)
 }
 
+/// The path a USB mouse in a capture took, as a BMP. Named as `pcap_capture` named it.
+#[wasm_bindgen]
+pub fn pcap_drawing(file: &[u8], mouse: &str) -> Vec<u8> {
+    pcap::drawing(file, mouse)
+}
+
 /// Applies a key somebody already has, across every cipher that takes one.
 ///
 /// Separate from `peel_encodings` because it answers a different question.

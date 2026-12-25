@@ -11,7 +11,7 @@ import type {
 	ZipArchive
 } from '$lib/worker/protocol';
 import type { AudioSweep, JpegStego, PaletteStego, Sweep } from '$lib/worker/protocol';
-import { isJpegError } from '$lib/worker/protocol';
+import { isJpegError, isUsbStream } from '$lib/worker/protocol';
 
 /**
  * The route a recovered flag was reached by, as ordered steps from the file to
@@ -86,7 +86,8 @@ export function buildSolvePaths(input: SolveInput): SolvePath[] {
 	// A file carried whole over a connection, or a flag reassembled from one.
 	for (const stream of input.pcap?.streams ?? []) {
 		for (const flag of stream.flags) {
-			add(flag, [fileName, `TCP ${stream.src} → ${stream.dst}`, 'reassembled stream']);
+			const flow = `${isUsbStream(stream) ? '' : 'TCP '}${stream.src} → ${stream.dst}`;
+			add(flag, [fileName, flow, 'reassembled stream']);
 		}
 	}
 

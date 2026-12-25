@@ -819,6 +819,13 @@ describe('network capture', () => {
 		expect(tool.status).toBe('hit');
 		expect(tool.value).toBe('1 file carried over a stream');
 	});
+
+	it('flags a capture somebody typed or drew in', () => {
+		const usb = cap({ typed: [{ device: 'USB 1.2.1', text: 'hi' }], mice: ['USB 1.3.1'] });
+		const tool = tools({ survey, pcap: usb }).find((t) => t.id === 'pcap')!;
+		expect(tool.status).toBe('hit');
+		expect(tool.value).toBe('typing on a USB keyboard, a USB mouse drawn');
+	});
 });
 
 describe('planned tools', () => {

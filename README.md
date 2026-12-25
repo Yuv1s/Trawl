@@ -69,7 +69,8 @@ their own software does and then looks at what that software skips:
   sitting in the file's free space.
 - Packet captures, pcap and pcapng, are read for protocols, conversations and DNS
   questions, and their TCP streams are rebuilt so a flag split across packets reads
-  again.
+  again. In a USB capture, what a keyboard typed is written out and the path a mouse took
+  is drawn.
 
 Paste a string instead and Mantis, the cryptography half, takes over. It works out
 what the string has been through and undoes it layer by layer: base64 around hex

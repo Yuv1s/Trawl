@@ -259,6 +259,11 @@ export function writeupMarkdown(
 		];
 		if (pcap.dns.length > 0)
 			lines.push(`DNS questions: ${pcap.dns.map((query) => clean(query.name)).join(', ')}`);
+		for (const { device, text, keys } of pcap.typed ?? []) {
+			lines.push(`Typed on ${device}: ${clean(text)}`);
+			if (keys) lines.push(`Keys pressed on ${device}: ${clean(keys)}`);
+		}
+		for (const device of pcap.mice ?? []) lines.push(`Mouse movement on ${device}`);
 		for (const stream of pcap.streams) {
 			if (stream.embeddedFile)
 				lines.push(`${clean(stream.src)} to ${clean(stream.dst)} carries a ${stream.embeddedFile}`);

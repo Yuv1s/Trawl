@@ -306,6 +306,36 @@ function captureOfFlags(connections: number): Uint8Array<ArrayBuffer> {
 	return concat(PCAP_HEADER, ...records);
 }
 
+/** A Linux USB capture of what each device's first interrupt endpoint reported. */
+function usbCapture(...reports: [device: number, report: number[]][]): Uint8Array<ArrayBuffer> {
+	const header = PCAP_HEADER.slice();
+	header[20] = 220;
+	const records = reports.map(([device, report]) => {
+		const usb = new Uint8Array(64);
+		usb.set([0x43, 1, 0x81, device, 1, 0], 8);
+		usb[36] = report.length;
+		const length = usb.length + report.length;
+		return concat(
+			littleEndian([4, 0], [4, 0], [4, length], [4, length]),
+			usb,
+			Uint8Array.from(report)
+		);
+	});
+	return concat(header, ...records);
+}
+
+/** The reports of a keyboard typing lowercase letters and braces, each key let go again. */
+function typing(device: number, text: string): [number, number[]][] {
+	return [...text].flatMap((c): [number, number[]][] => {
+		const brace = '{}'.indexOf(c);
+		const key = brace < 0 ? c.charCodeAt(0) - 97 + 4 : 0x2f + brace;
+		return [
+			[device, [brace < 0 ? 0 : 2, 0, key, 0, 0, 0, 0, 0]],
+			[device, new Array(8).fill(0)]
+		];
+	});
+}
+
 /** A capture of one connection, where this many TCP segments each give the same bytes a new value. */
 function captureArguing(segments: number): Uint8Array<ArrayBuffer> {
 	const payloadLength = 8;
@@ -1478,6 +1508,55 @@ describe('a file built to get in the way', () => {
 				entries: ['flag.txt'],
 				found: true
 			});
+		});
+
+		it('types out a USB keyboard in a capture, in an archive too', async () => {
+			const capture = usbCapture(...typing(2, 'flag{typed}'));
+			const direct = await analyse(capture);
+			expect(direct.pcap?.typed).toEqual([{ device: 'USB 1.2.1', text: 'flag{typed}' }]);
+			const typed = direct.nested?.roots.find((root) => root.source === 'usb');
+			expect(typed).toMatchObject({ name: 'typed on USB 1.2.1', says: 'flag{typed}' });
+			expect(typed?.findings.map((found) => found.text)).toContain('flag{typed}');
+
+			const packedUp = await analyse(zipFile([await packed('keys.pcap', capture)]));
+			const inside = packedUp.nested?.roots.find((root) => root.name === 'keys.pcap');
+			expect(inside?.children.find((child) => child.source === 'usb')?.says).toBe('flag{typed}');
+		});
+
+		it('finds a flag typed and erased, and not one with a correction in it', async () => {
+			const erase = (times: number) =>
+				Array.from({ length: times }, (): [number, number[]][] => [
+					[2, [0, 0, 0x2a, 0, 0, 0, 0, 0]],
+					[2, new Array(8).fill(0)]
+				]).flat();
+			const { nested } = await analyse(
+				usbCapture(
+					...typing(2, 'flag{gone}'),
+					...erase(10),
+					...typing(2, 'flag{kepp'),
+					...erase(1),
+					...typing(2, 't}')
+				)
+			);
+			const found = nested?.roots.flatMap((root) => root.findings.map(({ text }) => text));
+			expect(new Set(found)).toEqual(new Set(['flag{gone}', 'flag{kept}']));
+		});
+
+		it('draws what a USB mouse in a capture drew', async () => {
+			const moves = Array.from({ length: 40 }, (_, i): [number, number[]] => [
+				3,
+				[1, i < 20 ? 5 : 0, i < 20 ? 0 : 5, 0]
+			]);
+			const { pcap } = await analyse(usbCapture(...moves));
+
+			expect(pcap?.mice).toEqual(['USB 1.3.1']);
+			const [{ device, picture }] = pcap?.drawings ?? [];
+			expect(device).toBe('USB 1.3.1');
+			const drawn = await createImageBitmap(new Blob([picture as Uint8Array<ArrayBuffer>]));
+			expect([drawn.width, drawn.height]).toEqual([124, 124]);
+
+			const packedUp = await analyse(zipFile([await packed('mouse.pcap', usbCapture(...moves))]));
+			expect(packedUp.nested?.roots[0].damage).toContain('USB mouse movement');
 		});
 
 		it('opens a ZIP of more than a megabyte a TCP connection carried, to its end', async () => {

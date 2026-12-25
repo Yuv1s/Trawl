@@ -218,6 +218,16 @@ describe('a view of more than a person reads', () => {
 		expect(names.slice(0, 2).sort()).toEqual(['argued', 'last']);
 	});
 
+	it('shows what a USB keyboard typed, corrections and all', async () => {
+		const typed = [{ device: 'USB 1.2.1', text: 'flag{hi}', keys: 'flagg[Backspace]{hi}' }];
+		const view = await render(PcapView, { cap: { ...capture([], 0), typed } });
+		unmount = view.unmount;
+
+		await expect.element(page.getByText('flag{hi}', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('flagg[Backspace]{hi}')).toBeVisible();
+		expect(document.body.textContent).not.toContain('No reassembled stream');
+	});
+
 	it('matches what the walk found to the right row of a ZIP', async () => {
 		const entries = listOf(2000, zipEntry);
 		const nested: NestedAnalysis = {

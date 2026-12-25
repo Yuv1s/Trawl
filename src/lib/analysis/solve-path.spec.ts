@@ -46,6 +46,14 @@ describe('buildSolvePaths', () => {
 		]);
 	});
 
+	it('does not call a USB stream TCP', () => {
+		const pcap = {
+			streams: [{ src: 'USB 1.4.1', dst: 'host', flags: ['flag{split}'] }]
+		} as unknown as PcapCapture;
+		const [path] = buildSolvePaths({ ...base, fileName: 'capture.pcap', pcap });
+		expect(path.steps).toEqual(['capture.pcap', 'USB 1.4.1 → host', 'reassembled stream']);
+	});
+
 	it('traces a flag through an archive entry', () => {
 		const zip = {
 			entries: [{ name: 'notes.txt', flags: ['flag{in_zip}'] }]

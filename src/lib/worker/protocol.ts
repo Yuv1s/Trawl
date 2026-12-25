@@ -453,7 +453,8 @@ export type PcapConversation = {
 	bytes: number;
 };
 
-/** One direction of a TCP connection, put back together from its segments. */
+/** One direction of a TCP connection, put back together from its segments, or everything one
+ *  USB endpoint sent. */
 export type PcapStream = {
 	src: string;
 	dst: string;
@@ -480,6 +481,20 @@ export type PcapStream = {
  *  channel for smuggling data out one query at a time. */
 export type PcapDnsQuery = { name: string; type: string };
 
+/** What was typed on one USB keyboard. */
+export type PcapTyped = {
+	device: string;
+	/** What was left once the typist's own corrections were made. */
+	text: string;
+	/** Every key in the order it was pressed, where that says more than the text. */
+	keys?: string;
+};
+
+/** Whether a stream came off a USB bus. The core names those endpoints `USB 1.2.1` and `host`. */
+export function isUsbStream({ src, dst }: { src: string; dst: string }): boolean {
+	return src.startsWith('USB ') || dst.startsWith('USB ');
+}
+
 /** What a packet capture carried, read rather than replayed: the protocol mix,
  *  who talked to whom, the DNS questions, and the reassembled TCP streams that
  *  hold anything split across packets. Null when the file is not a capture. */
@@ -501,6 +516,11 @@ export type PcapCapture = {
 	/** True count of reassembled streams that carried payload. */
 	streamCount: number;
 	dns: PcapDnsQuery[];
+	typed?: PcapTyped[];
+	/** USB mice that moved enough to draw. */
+	mice?: string[];
+	/** Their paths as BMP files, for the file on the page and the first few mice. */
+	drawings?: { device: string; picture: Uint8Array }[];
 	/** True when the reader stopped at its packet limit with more of the file to go. */
 	packetsCapped?: boolean;
 	/** True when the streams held more flags than are reported. */
@@ -990,7 +1010,8 @@ export type NestedArtifact = {
 	 *  `hidden` is a message in a text's unseen characters; `code` is what a QR code or a
 	 *  barcode in a picture says; `archive` is a file in a tar, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
-	 *  `pdf`, `tcp` and `sqlite` are a PDF stream, a TCP direction and a blob a reader held. */
+	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP direction, what a USB device
+	 *  sent or typed, and a blob a reader held. */
 	source:
 		| 'zip'
 		| 'carved'
@@ -1004,6 +1025,7 @@ export type NestedArtifact = {
 		| 'archive'
 		| 'pdf'
 		| 'tcp'
+		| 'usb'
 		| 'sqlite';
 	/** Offset in the parent: a local header for a ZIP entry, the marker for a carved file, 0
 	 *  where it has no one place in the parent. */

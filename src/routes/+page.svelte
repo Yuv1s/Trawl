@@ -51,6 +51,7 @@
 		chiStands,
 		flagsFound,
 		flagsOf,
+		pcapOdd,
 		PLANNED,
 		tools,
 		uniqueByText,
@@ -239,10 +240,9 @@
 		// A row deleted from a database and still in the file is the same kind of
 		// find: a query would never return it.
 		if (analysis.sqlite?.tables.some((t) => t.deleted.length > 0)) return 'sqlite';
-		// A flag reassembled from a TCP stream, or a file carried whole over one, is
-		// a find no scan of the bytes on disk could make.
-		if (analysis.pcap?.streams.some((s) => s.flags.length > 0 || s.embeddedFile !== null))
-			return 'pcap';
+		// A flag or a file put back together from a capture, or what somebody typed in
+		// one, is a find no scan of the bytes on disk could make.
+		if (analysis.pcap && pcapOdd(analysis.pcap)) return 'pcap';
 		if (analysis.pdf?.objects.some((o) => o.orphaned || (o.flags?.length ?? 0) > 0)) return 'pdf';
 		if (analysis.sweep?.candidates.length) return 'lsb';
 		if (analysis.audio?.candidates.length) return 'audio-lsb';

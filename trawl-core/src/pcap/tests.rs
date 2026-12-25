@@ -81,7 +81,7 @@ fn dns_query(name: &str) -> Vec<u8> {
 }
 
 /// Classic little-endian microsecond pcap around a set of frames.
-fn pcap_file(link_type: u32, frames: &[Vec<u8>]) -> Vec<u8> {
+pub fn pcap_file(link_type: u32, frames: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&[0xd4, 0xc3, 0xb2, 0xa1]);
     out.extend_from_slice(&2u16.to_le_bytes()); // version major
@@ -103,7 +103,7 @@ fn pcap_file(link_type: u32, frames: &[Vec<u8>]) -> Vec<u8> {
 
 /// pcapng around a set of frames: a section header, one interface, then an
 /// enhanced packet block per frame.
-fn pcapng_file(link_type: u16, frames: &[Vec<u8>]) -> Vec<u8> {
+pub fn pcapng_file(link_type: u16, frames: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
 
     // Section Header Block.

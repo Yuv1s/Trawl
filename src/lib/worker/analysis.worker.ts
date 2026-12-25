@@ -40,6 +40,7 @@ import init, {
 	tar_entries,
 	unpack_stream,
 	pcap_capture,
+	pcap_drawing,
 	pcap_stream,
 	gif_frame_analysis
 } from '$lib/wasm/trawl_core';
@@ -80,7 +81,7 @@ import type {
 import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
 import { solveSet } from '$lib/analysis/rsa-set';
 import { usbTimeline } from '$lib/analysis/usb-timeline';
-import { isJpegError, isWavError } from './protocol';
+import { isJpegError, isUsbStream, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
 import { PAIR_PIXELS } from './combine';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
@@ -767,8 +768,12 @@ const STREAM_SOURCES: NestedArtifact['source'][] = [
 	'palette',
 	'audio',
 	'hidden',
-	'code'
+	'code',
+	'usb'
 ];
+
+/** Mice whose paths are drawn, at up to four megabytes a picture. */
+const MICE_DRAWN = 4;
 
 /** A string the walk hands to Mantis. */
 type ProbeItem = {
@@ -1800,7 +1805,7 @@ function hiddenIn(bytes: Uint8Array): { method: string; bytes: Uint8Array }[] {
 	return messagesIn<{ method: string }>(hidden_text(bytes));
 }
 
-function messageLead(name: string, source: 'hidden' | 'code', message: Uint8Array): Lead {
+function messageLead(name: string, source: 'hidden' | 'code' | 'usb', message: Uint8Array): Lead {
 	const says = new TextDecoder().decode(message.subarray(0, SAYS_LENGTH * 4));
 	return {
 		name,
@@ -1904,8 +1909,12 @@ async function browserPixels(bytes: Uint8Array): Promise<ImageData> {
 	}
 }
 
+/** The names `key_name` in `pcap/usb.rs` writes among what was typed. */
+const KEY_NAMES =
+	/\[(?:(?:Ctrl|Alt|Win)\+[^\n]+?|Esc|Backspace|Caps Lock|F\d+|Print Screen|Insert|Home|Page Up|Page Down|Delete|End|Right|Left|Down|Up|key \d+)\]/g;
+
 /** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
- *  TCP directions and blobs. Each is read again from the file when its turn comes. */
+ *  TCP directions, what USB devices sent, and blobs. Each is read again from the file when its turn comes. */
 function heldLeads(
 	bytes: Uint8Array,
 	pdf: PdfStructure | null,
@@ -1927,11 +1936,22 @@ function heldLeads(
 				unpackOpened(pdf_stream(bytes.subarray(offset, offset + length), filter, limit)).output
 		});
 	}
-	for (const { src, dst, printable, embeddedFile, bytes: shown, carried } of pcap?.streams ?? []) {
+	for (const { device, text, keys } of pcap?.typed ?? []) {
+		const encoder = new TextEncoder();
+		if (text) leads.push(messageLead(`typed on ${device}`, 'usb', encoder.encode(text)));
+		if (!keys) continue;
+		// What was typed and then taken out. Broken at each named key, so a flag with a
+		// correction in it is not also offered with `[Backspace]` in the middle.
+		const runs = keys.replace(KEY_NAMES, '\n');
+		leads.push(messageLead(`keys pressed on ${device}`, 'usb', encoder.encode(runs)));
+	}
+	for (const stream of pcap?.streams ?? []) {
+		const { src, dst, printable, embeddedFile, bytes: shown, carried } = stream;
+		const usb = isUsbStream(stream);
 		if (printable >= 0.85 && embeddedFile === null) continue;
 		leads.push({
-			name: `TCP ${src} to ${dst}`,
-			source: 'tcp',
+			name: `${usb ? '' : 'TCP '}${src} to ${dst}`,
+			source: usb ? 'usb' : 'tcp',
 			signature: embeddedFile !== null,
 			readable: carried ?? shown,
 			size: carried ?? shown,
@@ -2049,6 +2069,8 @@ function troubleIn(readers: ChildReaders, detectors: string[]): string | undefin
 	if (pcap?.packetsCapped) {
 		said.push(`Trawl read the first ${pcap.packetCount.toLocaleString()} packets and stopped`);
 	}
+	if (pcap?.mice?.length)
+		said.push('it holds USB mouse movement: open it by itself to see it drawn');
 	if (pcap?.overlaysCapped) said.push('not every disagreeing TCP segment was tried');
 
 	if (said.length === 0) return undefined;
@@ -2366,7 +2388,7 @@ async function readNode(
 		for (const text of stream.flags) {
 			findings.push({
 				text,
-				detector: 'TCP stream',
+				detector: isUsbStream(stream) ? 'USB transfers' : 'TCP stream',
 				origin,
 				reason: `${stream.src} to ${stream.dst}`
 			});
@@ -2608,6 +2630,14 @@ async function analyseRoot(
 		() => JSON.parse(pcap_capture(bytes, flagTags)) as PcapCapture | null,
 		null
 	);
+	if (pcap?.mice?.length) {
+		const mice = pcap.mice.slice(0, MICE_DRAWN);
+		pcap.drawings = attempt(
+			'USB mouse',
+			() => mice.map((device) => ({ device, picture: pcap_drawing(bytes, device) })),
+			[]
+		);
+	}
 
 	const aes = attempt(
 		'AES',

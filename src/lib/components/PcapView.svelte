@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { PcapCapture, PcapStream } from '$lib/worker/protocol';
+	import { isUsbStream, type PcapCapture, type PcapStream } from '$lib/worker/protocol';
 
 	let { cap }: { cap: PcapCapture } = $props();
 
@@ -28,6 +28,21 @@
 	]);
 
 	const peakPackets = $derived(Math.max(1, ...cap.protocols.map((p) => p.packets)));
+
+	const usb = $derived(cap.linkType.startsWith('USB') || cap.streams.some(isUsbStream));
+	const typed = $derived(cap.typed ?? []);
+	const drawings = $derived(cap.drawings ?? []);
+
+	/** Shows bytes as a picture, and lets go of them with the element. */
+	function shows(picture: Uint8Array) {
+		return (image: HTMLImageElement) => {
+			const url = URL.createObjectURL(
+				new Blob([picture as Uint8Array<ArrayBuffer>], { type: 'image/bmp' })
+			);
+			image.src = url;
+			return () => URL.revokeObjectURL(url);
+		};
+	}
 
 	function finding(stream: PcapStream): boolean {
 		return stream.flags.length > 0 || stream.embeddedFile !== null;
@@ -70,11 +85,56 @@
 				</li>
 			{/if}
 		</ul>
-	{:else}
+	{:else if typed.length === 0 && drawings.length === 0}
 		<p class="clear">
 			No reassembled stream contains a flag or a complete file, which is normal for an ordinary
 			capture. A flag sitting whole inside one packet would show up in the byte scan instead.
 		</p>
+	{/if}
+
+	{#if typed.length > 0}
+		<section>
+			<h3 class="label">Typed on a USB keyboard</h3>
+			{#each typed as { device, text, keys } (device)}
+				<div class="typed">
+					<p class="mono muted">{device}</p>
+					{#if text}
+						<pre class="transcript mono">{text}</pre>
+					{:else}
+						<p class="clear">Nothing was left once every key was applied.</p>
+					{/if}
+					{#if keys}
+						<p class="muted">Every key, in the order it was pressed</p>
+						<pre class="transcript mono">{keys}</pre>
+					{/if}
+				</div>
+			{/each}
+			<p class="clear">
+				Read as a US keyboard. A keyboard sends a code for the key, whatever is printed on it, so
+				another layout would have typed something else.
+			</p>
+		</section>
+	{/if}
+
+	{#if drawings.length > 0}
+		<section>
+			<h3 class="label">
+				Drawn with a USB mouse
+				{#if (cap.mice?.length ?? 0) > drawings.length}
+					<span class="count">first {drawings.length} of {cap.mice?.length}</span>
+				{/if}
+			</h3>
+			{#each drawings as { device, picture } (device)}
+				<figure>
+					<img alt="The path the mouse at {device} took" {@attach shows(picture)} />
+					<figcaption class="mono muted">{device}</figcaption>
+				</figure>
+			{/each}
+			<p class="clear">
+				Black is movement with the left button held, red the right button, blue any other. Grey is
+				movement with no button held.
+			</p>
+		</section>
 	{/if}
 
 	<div class="info">
@@ -197,10 +257,16 @@
 	{/if}
 
 	<p class="footnote">
-		A flag in the accent colour came from a reassembled stream. TCP splits a stream into segments,
-		and in the file each segment's payload is followed by the headers of the next packet, so those
-		headers interrupt any flag that crosses the boundary. Trawl follows the sequence numbers and
-		puts the payloads back in order, which makes the flag readable again.
+		{#if usb}
+			USB has no connections to put back together. Trawl joins what each endpoint sent in the order
+			the capture holds it, which makes a flag or a file split between transfers readable again.
+			Endpoints are named by bus, device and endpoint number.
+		{:else}
+			A flag in the accent colour came from a reassembled stream. TCP splits a stream into segments,
+			and in the file each segment's payload is followed by the headers of the next packet, so those
+			headers interrupt any flag that crosses the boundary. Trawl follows the sequence numbers and
+			puts the payloads back in order, which makes the flag readable again.
+		{/if}
 	</p>
 </div>
 
@@ -432,6 +498,28 @@
 
 	.transcript.binary {
 		color: var(--muted);
+	}
+
+	.typed {
+		display: grid;
+		gap: var(--s2);
+	}
+
+	.typed p {
+		margin: 0;
+	}
+
+	figure {
+		margin: 0;
+		display: grid;
+		gap: var(--s2);
+		justify-items: start;
+	}
+
+	figure img {
+		max-width: 100%;
+		max-height: 32rem;
+		border: 1px solid var(--rule);
 	}
 
 	.footnote {

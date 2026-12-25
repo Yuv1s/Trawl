@@ -392,8 +392,10 @@ function sqliteNote(db: SqliteDatabase): string {
 }
 
 /** Whether a capture holds something a raw scan of the file would miss: a flag
- *  or a whole file that only appears once its TCP stream is put back together. */
-function pcapOdd(cap: PcapCapture): boolean {
+ *  or a whole file that only appears once its stream is put back together, or
+ *  what somebody typed or drew. */
+export function pcapOdd(cap: PcapCapture): boolean {
+	if (cap.typed?.length || cap.mice?.length) return true;
 	return cap.streams.some((s) => s.flags.length > 0 || s.embeddedFile !== null);
 }
 
@@ -406,6 +408,14 @@ function pcapNote(cap: PcapCapture): string {
 	const files = cap.streams.filter((s) => s.embeddedFile !== null).length;
 	if (files > 0) {
 		return `${files} file${files === 1 ? '' : 's'} carried over a stream`;
+	}
+	const keyboards = cap.typed?.length ?? 0;
+	const mice = cap.mice?.length ?? 0;
+	if (keyboards + mice > 0) {
+		const typed =
+			keyboards > 1 ? `typing on ${keyboards} USB keyboards` : 'typing on a USB keyboard';
+		const moved = mice > 1 ? `${mice} USB mice drawn` : 'a USB mouse drawn';
+		return [...(keyboards ? [typed] : []), ...(mice ? [moved] : [])].join(', ');
 	}
 	const packets = cap.packetCount.toLocaleString();
 	return `${packets} packet${cap.packetCount === 1 ? '' : 's'}, ${cap.streamCount} stream${cap.streamCount === 1 ? '' : 's'}`;
@@ -577,8 +587,7 @@ export function tools(found: Findings): Tool[] {
 		network({
 			id: 'pcap',
 			name: 'Network capture',
-			measures:
-				'Reads a packet capture and rebuilds TCP streams to catch a flag split across packets',
+			measures: 'Reads a packet capture, rebuilds its streams and writes out USB typing',
 			status: pcap && pcapOdd(pcap) ? 'hit' : 'clear',
 			value: pcap ? pcapNote(pcap) : ''
 		}),
