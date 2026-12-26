@@ -288,6 +288,27 @@ describe('audio', () => {
 		expect(audio({ spectrogram }, 'spectrogram')?.value).toBe('3.5s up to 22.1 kHz');
 	});
 
+	it('reads tones in a compressed sound, and sweeps no low bits it does not have', () => {
+		const lossy = {
+			samples: 8000,
+			combinations: 0,
+			candidates: [],
+			tones: []
+		};
+		expect(tools({ survey, audio: lossy }).find((t) => t.id === 'audio-lsb')).toMatchObject({
+			scope: 'audio',
+			status: 'pending',
+			value: 'low bits not read'
+		});
+		expect(tools({ survey, audio: lossy }).find((t) => t.id === 'riff')?.value).toBe(
+			'not a WAV file'
+		);
+		const audioError = 'this browser could not decode the sound';
+		expect(tools({ survey, audioError }).find((t) => t.id === 'spectrogram')?.value).toBe(
+			audioError
+		);
+	});
+
 	it('does not claim a finding on a WAV it could not walk', () => {
 		const broken = { error: 'no fmt chunk, so the samples cannot be read', chunks: [] };
 		const level = tools({ survey, wav: broken }).filter((t) => t.scope === 'audio');

@@ -473,6 +473,51 @@ fn riff_type(data: &[u8], at: usize) -> bool {
         .is_some_and(|kind| kind.iter().all(|b| b.is_ascii_uppercase() || *b == b' '))
 }
 
+/// FLAC: the first metadata block is always STREAMINFO, 34 bytes long.
+fn flac_info(data: &[u8], at: usize) -> bool {
+    matches!(data.get(at + 4..at + 8), Some([0 | 0x80, 0, 0, 34]))
+}
+
+/// Ogg: version 0, on a page that begins a stream. Every later page has the magic too.
+fn ogg_start(data: &[u8], at: usize) -> bool {
+    data.get(at + 4..at + 6) == Some(&[0, 2])
+}
+
+/// ID3v2: a version there has been, and a size kept to seven bits a byte.
+fn id3_header(data: &[u8], at: usize) -> bool {
+    data.get(at + 3..at + 10).is_some_and(|tag| {
+        matches!(tag[0], 2..=4) && tag[1] != 0xff && tag[3..].iter().all(|&b| b < 0x80)
+    })
+}
+
+/// How long the MP3 frame at `at` is, if one starts there.
+fn mp3_frame(data: &[u8], at: usize) -> Option<usize> {
+    const FULL: [usize; 14] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const HALF: [usize; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+
+    let head = data.get(at..at + 3)?;
+    // The sync bits, and Layer III.
+    if head[0] != 0xff || head[1] & 0xe6 != 0xe2 {
+        return None;
+    }
+    let (slots, kilobits, slower) = match head[1] >> 3 & 3 {
+        3 => (144, FULL, 1),
+        2 => (72, HALF, 2),
+        0 => (72, HALF, 4),
+        _ => return None,
+    };
+    let kilobits = kilobits.get((head[2] >> 4).checked_sub(1)? as usize)?;
+    let rate = [44_100, 48_000, 32_000].get((head[2] >> 2 & 3) as usize)? / slower;
+    Some(slots * kilobits * 1000 / rate + (head[2] >> 1 & 1) as usize)
+}
+
+/// MP3 with no tag: a frame, and another where it ends.
+fn mp3_frames(data: &[u8], at: usize) -> bool {
+    mp3_frame(data, at).is_some_and(|length| mp3_frame(data, at + length).is_some())
+}
+
 /// bzip2: the block-size digit is 1 through 9.
 fn bzip_level(data: &[u8], at: usize) -> bool {
     data.get(at + 3).is_some_and(|b| (b'1'..=b'9').contains(b))
@@ -528,7 +573,7 @@ const fn signature(
     }
 }
 
-const SIGNATURES: [Signature; 20] = [
+const SIGNATURES: [Signature; 24] = [
     signature(b"\x89PNG\r\n\x1a\n", "PNG image", always, Some(always)),
     signature(b"\xff\xd8\xff", "JPEG image", jpeg_opening, Some(jpeg_segment)),
     signature(b"GIF8", "GIF image", gif_version, Some(gif_version)),
@@ -543,6 +588,10 @@ const SIGNATURES: [Signature; 20] = [
     signature(b"regf", "Windows registry hive", hive_version, None),
     signature(b"\x7fELF", "ELF binary", always, Some(always)),
     signature(b"RIFF", "RIFF container", riff_type, Some(riff_type)),
+    signature(b"fLaC", "FLAC audio", flac_info, Some(flac_info)),
+    signature(b"OggS", "Ogg stream", ogg_start, Some(ogg_start)),
+    signature(b"ID3", "MP3 audio", id3_header, Some(id3_header)),
+    signature(b"\xff", "MP3 audio", mp3_frames, None),
     // Classic libpcap, all four byte orders and both timestamp resolutions.
     signature(b"\xd4\xc3\xb2\xa1", "packet capture", always, None),
     signature(b"\xa1\xb2\xc3\xd4", "packet capture", always, None),
@@ -864,6 +913,25 @@ mod tests {
         assert_eq!(identify(b"%PDF-1.7"), Some("PDF document"));
         assert_eq!(identify(b"nothing here"), None);
         assert_eq!(identify(&[]), None);
+    }
+
+    #[test]
+    fn identify_names_sound_files_and_not_what_only_starts_like_one() {
+        assert_eq!(identify(b"fLaC\0\0\0\x22"), Some("FLAC audio"));
+        assert_eq!(identify(b"fLaC is a format"), None);
+        assert_eq!(identify(b"OggS\0\x02"), Some("Ogg stream"));
+        assert_eq!(identify(b"OggS\0\0"), None);
+        assert_eq!(identify(b"ID3\x04\0\0\0\0\x02\x01"), Some("MP3 audio"));
+        assert_eq!(identify(b"ID3 tags are fun"), None);
+
+        // 128 kbit/s at 44.1 kHz is 417 bytes a frame, and 64 at 22.05 kHz is 208.
+        for (head, length) in [([0xff, 0xfb, 0x90], 417), ([0xff, 0xf3, 0x80], 208)] {
+            let mut file = vec![0u8; length];
+            file[..3].copy_from_slice(&head);
+            assert_eq!(identify(&file), None);
+            file.extend(head);
+            assert_eq!(identify(&file), Some("MP3 audio"));
+        }
     }
 
     fn noise(len: usize, seed: u32) -> Vec<u8> {

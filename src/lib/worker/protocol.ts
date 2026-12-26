@@ -889,6 +889,18 @@ export type ToneFinding = {
 	units: number;
 };
 
+/** A compressed sound file as the page decoded it, since a worker cannot. */
+export type Sound =
+	| {
+			/** 16-bit PCM. */
+			wav: ArrayBuffer;
+			/** Whether every sample is the one the file stored, so its low bits can be read. */
+			exact: boolean;
+			/** Seconds read, where the file goes on for longer. */
+			cutAt: number | null;
+	  }
+	| { error: string };
+
 export type AudioSweep = {
 	samples: number;
 	combinations: number;
@@ -1094,9 +1106,10 @@ export type AnalysisRequest =
 			flagTags: string;
 			/** What the other files in a set gave up, to try on this one's locks. */
 			known?: Known;
+			sound?: Sound | null;
 	  }
 	/** Makes the worker hold a file already analysed under `id`, so its pixels can be asked for. */
-	| { kind: 'hold'; id: number; bytes: ArrayBuffer }
+	| { kind: 'hold'; id: number; bytes: ArrayBuffer; sound?: Sound | null }
 	/** Names the format each file opens with. */
 	| { kind: 'identify'; id: number; heads: Uint8Array[] }
 	/** Puts two files together. A flag in `seen`, one to a line, is no reason to keep the result. */

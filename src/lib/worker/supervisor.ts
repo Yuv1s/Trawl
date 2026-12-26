@@ -61,7 +61,7 @@ export class Supervisor {
 		if (!waits && LONG.has(request.kind)) this.abandon();
 		const handed =
 			'bytes' in request
-				? [request.bytes]
+				? [request.bytes, ...(request.sound && 'wav' in request.sound ? [request.sound.wav] : [])]
 				: 'a' in request
 					? [request.a, request.b]
 					: 'files' in request

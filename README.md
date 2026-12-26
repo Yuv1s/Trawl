@@ -41,9 +41,11 @@ the user hives that opened it.
 Cuttlefish, the steganography half, goes after the data itself. It shows every bit
 layer of an image at once so an odd one stands out, and tries up to 84 ways of
 reading hidden bits so you don't have to guess which. Two published statistical
-tests estimate how much of a file carries a payload. Sound files get the same
-bit-level treatment plus a spectrogram, since a picture drawn into audio only shows
-up when you look at the sound, and Morse and DTMF tones get decoded. JPEGs get
+tests estimate how much of a file carries a payload. WAV, FLAC, MP3 and Ogg sound
+gets a spectrogram, since a picture drawn into audio only shows up when you look at
+the sound, and Morse and DTMF tones get decoded. WAV, and 16-bit FLAC from 8 to 96 kHz,
+get the same bit-level treatment as images. MP3 and most Ogg files don't keep the exact
+samples, so they don't. JPEGs get
 their compressed numbers read directly, because that is where JPEG payloads live.
 Images with a palette get the choices between duplicate colours read back. Animated
 GIFs are read frame by frame, along with the difference between each pair of frames.

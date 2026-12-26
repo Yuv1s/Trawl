@@ -4,6 +4,7 @@
 	import { flagTagsParameter, matchesFlagTag, readFlagTags, writeFlagTags } from '$lib/flag-config';
 	import { setMarkdown, writeupMarkdown } from '$lib/analysis/writeup';
 	import { filesIn, named, type Drop, type Dropped } from '$lib/dropped';
+	import { soundOf } from '$lib/sound';
 	import { FILE_LIMIT, FILES_KEPT, readSet } from '$lib/worker/batch';
 	import { Combiner, HEAD, label, RSA_SIZE, SOURCES_READ, type Source } from '$lib/worker/combine';
 	import type { Known } from '$lib/worker/keys';
@@ -132,7 +133,8 @@
 	/** A format label with its article: "a PNG image", "an ELF binary". */
 	function described(format: string | null, otherwise: string): string {
 		if (!format) return otherwise;
-		return `${/^[aeiou]/i.test(format) ? 'an' : 'a'} ${format}`;
+		const article = /^([aeiou]|mp3)/i.test(format) ? 'an' : 'a';
+		return `${article} ${format.replace(/ audio$/, ' audio file')}`;
 	}
 
 	/** One file of those being read together. A lone file is a set of one. */
@@ -263,7 +265,7 @@
 		// goes first, because everything it holds also shows up as an embedded file.
 		if (analysis.zip) return 'archive';
 		if (survey.magic.some((m) => m.embedded)) return 'magic';
-		if (analysis.wav !== null) return 'spectrogram';
+		if (analysis.wav !== null || analysis.spectrogram) return 'spectrogram';
 		if (analysis.pdf) return 'pdf';
 		if (analysis.binary) return 'binary';
 		if (analysis.hive) return 'hive';
@@ -610,7 +612,9 @@
 		const answer = await tell(async (id) => {
 			const bytes = await file.arrayBuffer().catch(() => null);
 			unread = bytes === null;
-			return bytes && { kind: 'analyse', id, name, bytes, flagTags: flagTagsString(), known };
+			if (!bytes) return null;
+			const sound = await soundOf(bytes);
+			return { kind: 'analyse', id, name, bytes, flagTags: flagTagsString(), known, sound };
 		});
 		if (set !== setId) return null;
 		if (unread) {
@@ -721,12 +725,13 @@
 		const id = shownId;
 		if (held !== id) {
 			const bytes = await members[shown]?.file?.arrayBuffer().catch(() => null);
+			const sound = bytes && (await soundOf(bytes));
 			if (id !== shownId) return;
 			if (!bytes) {
 				unanswered('The browser can no longer read this file.');
 				return;
 			}
-			supervisor.post({ kind: 'hold', id, bytes });
+			supervisor.post({ kind: 'hold', id, bytes, sound });
 			held = id;
 		}
 		supervisor.post({ ...request, id } as AnalysisRequest);
@@ -1141,7 +1146,8 @@
 					aes,
 					nested,
 					gif,
-					pixelError
+					pixelError,
+					audioError
 				})
 			: []
 	);
@@ -1456,9 +1462,20 @@
 									)} yet. It decodes PNG, BMP and GIF.
 								{/if}
 							</p>
-						{:else if current?.status === 'pending' && current.scope === 'audio' && !wav}
+						{:else if activeTool === 'riff' && !wav}
 							<p class="clear">
-								This tool reads WAV audio, and this file is
+								This tool reads the chunks of a WAV, and this file is
+								{described(survey.format, 'not audio')}. The other tools ran normally.
+							</p>
+						{:else if activeTool === 'audio-lsb' && audio?.combinations === 0}
+							<p class="clear">
+								This tool reads WAV, and 16-bit FLAC from 8 to 96 kHz. MP3 and most Ogg files don't
+								keep the exact samples, so a message in the low bits would not survive in one. The
+								spectrogram and tones ran normally.
+							</p>
+						{:else if current?.status === 'pending' && current.scope === 'audio' && !wav && !audioError}
+							<p class="clear">
+								This tool reads WAV, FLAC, MP3 and Ogg sound, and this file is
 								{described(survey.format, 'not audio')}. The byte-level tools ran normally.
 							</p>
 						{:else if current?.status === 'pending' && current.scope === 'jpeg'}

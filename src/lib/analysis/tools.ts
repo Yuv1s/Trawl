@@ -156,6 +156,7 @@ export type Findings = {
 	nested?: NestedAnalysis | null;
 	gif?: GifAnalysis | null;
 	pixelError?: string | null;
+	audioError?: string | null;
 };
 
 /**
@@ -454,9 +455,10 @@ export function tools(found: Findings): Tool[] {
 	const { survey, structure = null, sweep = null, wall = null, chi = null, rs = null } = found;
 	const { audio = null, spectrogram = null, paletteStego = null, zip = null } = found;
 	const { pdf = null, binary = null, hive = null, sqlite = null, pcap = null } = found;
-	const { nested = null, gif = null, pixelError = null } = found;
+	const { nested = null, gif = null, pixelError = null, audioError = null } = found;
 	const aes = found.aes ?? [];
 	const wav = found.wav && !isWavError(found.wav) ? found.wav : null;
+	const heard = wav !== null || audio !== null || spectrogram !== null || audioError !== null;
 	const jpeg = found.jpeg && !isJpegError(found.jpeg) ? found.jpeg : null;
 
 	const credible = flagsOf(survey, structure).filter((f) => f.credible);
@@ -539,10 +541,16 @@ export function tools(found: Findings): Tool[] {
 			? { ...tool, scope: 'pcap', group: 'survey' }
 			: { ...tool, scope: 'pcap', group: 'survey', status: 'pending', value: NO_PCAP };
 
-	const sound = (tool: Partial, group: ToolGroup = 'cuttlefish'): Tool =>
-		wav
+	const sound = (tool: Partial, group: ToolGroup = 'cuttlefish', reads = heard): Tool =>
+		reads
 			? { ...tool, scope: 'audio', group }
-			: { ...tool, scope: 'audio', group, status: 'pending', value: NO_AUDIO };
+			: {
+					...tool,
+					scope: 'audio',
+					group,
+					status: 'pending',
+					value: heard ? 'not a WAV file' : NO_AUDIO
+				};
 
 	return [
 		{
@@ -731,18 +739,20 @@ export function tools(found: Findings): Tool[] {
 				? audio.tones!.map((tone) => `${tone.kind}: ${tone.decoded}`).join(' · ')
 				: spectrogram
 					? `${spectrogram.seconds.toFixed(1)}s up to ${(spectrogram.maxFrequency / 1000).toFixed(1)} kHz`
-					: 'the clip is too short to draw'
+					: (audioError ?? 'the clip is too short to draw')
 		}),
 		sound({
 			id: 'audio-lsb',
 			name: 'Audio LSB sweep',
 			measures: 'Tries each channel, bit and bit order across the samples',
-			status: audioHits ? 'hit' : audio ? 'clear' : 'pending',
+			status: audioHits ? 'hit' : audio?.combinations ? 'clear' : 'pending',
 			value: audioHits
 				? `${audioHits} of ${audio?.combinations} combinations`
-				: audio
-					? `${audio.combinations} swept, none carried data`
-					: 'samples unreadable'
+				: audio?.combinations === 0
+					? 'low bits not read'
+					: audio
+						? `${audio.combinations} swept, none carried data`
+						: 'samples unreadable'
 		}),
 		sound(
 			{
@@ -756,7 +766,8 @@ export function tools(found: Findings): Tool[] {
 						? `${wav.trailing.length.toLocaleString()} bytes past the end`
 						: `${wav?.chunks.length} chunk${wav?.chunks.length === 1 ? '' : 's'}`
 			},
-			'survey'
+			'survey',
+			wav !== null
 		),
 		{
 			id: 'entropy',

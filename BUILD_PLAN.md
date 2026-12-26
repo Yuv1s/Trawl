@@ -933,9 +933,11 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      Report descriptors are not read, so tablets, mice that pack two distances into three bytes and
      keyboards that send one bit per key are left as streams. A mouse in a capture inside another
      file is not drawn. Tested on captures built by hand, not yet on one from a real device
-   - MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker has
-     no `AudioContext`) and handed to the spectrogram, Morse and DTMF. Lossy decoding destroys low
-     bits, so the LSB sweep stays off for these
+   - done: MP3, FLAC and OGG, decoded by the browser's `decodeAudioData` on the main thread (a worker
+     has no `AudioContext`) and handed to the spectrogram, Morse and DTMF. Lossy decoding destroys low
+     bits, so the LSB sweep runs only on 16-bit FLAC at 8 to 96 kHz, which decodes exactly. Reads at most
+     57.6 million samples, ten minutes of 48 kHz stereo. Still unread: the low bits of 24-bit FLAC,
+     sound inside another file, and whatever format the browser itself cannot decode
    - done: zero-width characters, Unicode tags, variation selectors and trailing whitespace hiding
      text, in a file or a paste. Still unread: stegsnow with `-C` or a password, and UTF-16 files
    - done: gzip, bzip2, xz and tar opened, with bzip2 and xz written out the way inflate is, and

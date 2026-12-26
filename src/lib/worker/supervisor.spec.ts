@@ -198,8 +198,10 @@ describe('the worker supervisor', () => {
 	it('moves the bytes of a file to the worker, and copies nothing', () => {
 		const [first, second] = [new ArrayBuffer(1), new ArrayBuffer(1)];
 		supervisor.post({ ...analyse(1), bytes: first } as AnalysisRequest);
-		supervisor.post({ kind: 'hold', id: 1, bytes: second });
-		expect(workers[0].moved).toEqual([first, second]);
+		const wav = new ArrayBuffer(1);
+		const sound = { wav, exact: true, cutAt: null };
+		supervisor.post({ kind: 'hold', id: 1, bytes: second, sound });
+		expect(workers[0].moved).toEqual([first, second, wav]);
 	});
 
 	it('gives each queued file its own time, and goes on after one hangs', () => {

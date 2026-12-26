@@ -68,6 +68,7 @@ import type {
 	PeelStep,
 	PlaneWall,
 	RsAnalysis,
+	Sound,
 	Spectrogram,
 	Structure,
 	Survey,
@@ -105,6 +106,8 @@ let cached: {
 	bytes: Uint8Array;
 	inflated: Uint8Array;
 	image: DecodedPixels | null;
+	/** The WAV the page decoded a compressed sound file to, whose low bits are asked for. */
+	sound: Uint8Array | null;
 } | null = null;
 
 /** Fraction of bytes a person could read, to tell text content from binary. */
@@ -1744,7 +1747,8 @@ function leadsOf(
 	bytes: Uint8Array,
 	inflated: Uint8Array,
 	image: DecodedPixels | null,
-	{ sweep, jpeg, paletteStego, audio }: Swept
+	{ sweep, jpeg, paletteStego, audio }: Swept,
+	samples = bytes
 ): Lead[] {
 	const first = (msbFirst: boolean) => `${msbFirst ? 'msb' : 'lsb'} first`;
 	const signature = (reason: string) => reason.endsWith('signature at offset 0');
@@ -1785,7 +1789,7 @@ function leadsOf(
 			source: 'audio',
 			signature: signature(c.reason),
 			readable: c.readable,
-			extract: (limit) => wav_lsb_extract(bytes, c.channelIndex ?? -1, c.bit, c.msbFirst, limit)
+			extract: (limit) => wav_lsb_extract(samples, c.channelIndex ?? -1, c.bit, c.msbFirst, limit)
 		});
 	}
 	return leads;
@@ -1973,6 +1977,9 @@ function heldLeads(
 	return leads;
 }
 
+/** Sound only the page can decode, which it does for the file opened itself. */
+const SOUND_FORMATS = new Set(['FLAC audio', 'Ogg stream', 'MP3 audio']);
+
 const PACKED_FORMATS = ['gzip stream', 'bzip2 stream', 'xz stream'];
 
 /** The name `gunzip` and its like would give what comes out. */
@@ -2069,6 +2076,8 @@ function troubleIn(readers: ChildReaders, detectors: string[]): string | undefin
 	if (pcap?.packetsCapped) {
 		said.push(`Trawl read the first ${pcap.packetCount.toLocaleString()} packets and stopped`);
 	}
+	if (SOUND_FORMATS.has(survey.format ?? ''))
+		said.push('its sound was not read: open it by itself for the spectrogram and tones');
 	if (pcap?.mice?.length)
 		said.push('it holds USB mouse movement: open it by itself to see it drawn');
 	if (pcap?.overlaysCapped) said.push('not every disagreeing TCP segment was tried');
@@ -2542,7 +2551,8 @@ async function analyseRoot(
 	name: string,
 	bytes: Uint8Array,
 	flagTags: string,
-	known?: Known
+	known?: Known,
+	sound?: Sound | null
 ): Promise<AnalysisResponse> {
 	await ready;
 
@@ -2673,7 +2683,16 @@ async function analyseRoot(
 	let pixelError = pixels.error;
 
 	// Held whatever happened above
-	const held = { id, bytes, inflated: pixels.inflated, image: null as DecodedPixels | null };
+	const compressed = SOUND_FORMATS.has(survey.format ?? '') ? sound : null;
+	const decoded = compressed && 'wav' in compressed ? compressed : null;
+	const samples = decoded ? new Uint8Array(decoded.wav) : bytes;
+	const held = {
+		id,
+		bytes,
+		inflated: pixels.inflated,
+		image: null as DecodedPixels | null,
+		sound: decoded && samples
+	};
 	cached = held;
 
 	if (pixelError === null) {
@@ -2710,15 +2729,25 @@ async function analyseRoot(
 		}
 	}
 
-	if (wav && !isWavError(wav)) {
+	if (compressed && 'error' in compressed) audioError = compressed.error;
+	if (decoded?.cutAt) {
+		const { cutAt } = decoded;
+		const reach = cutAt < 120 ? `${cutAt.toFixed(1)} seconds` : `${Math.floor(cutAt / 60)} minutes`;
+		notes.push(
+			`Only the first ${reach} of this sound could be decoded, so the sound tools stop there.`
+		);
+	}
+	if (decoded || (wav && !isWavError(wav))) {
 		try {
-			audio = JSON.parse(wav_lsb_sweep(bytes, SWEEP_BYTES, flagTags)) as AudioSweep;
+			audio = JSON.parse(wav_lsb_sweep(samples, SWEEP_BYTES, flagTags)) as AudioSweep;
+			// What a lossy decode leaves in the low bits is rounding, whatever it looks like.
+			if (decoded && !decoded.exact) audio = { ...audio, combinations: 0, candidates: [] };
 		} catch (error: unknown) {
 			audioError = error instanceof Error ? error.message : String(error);
 		}
 
 		try {
-			spectrogram = readSpectrogram(wav_spectrogram(bytes, FFT_WINDOW, SPECTROGRAM_WIDTH));
+			spectrogram = readSpectrogram(wav_spectrogram(samples, FFT_WINDOW, SPECTROGRAM_WIDTH));
 		} catch (error: unknown) {
 			audioError ??= error instanceof Error ? error.message : String(error);
 		}
@@ -2764,7 +2793,7 @@ async function analyseRoot(
 		// The root's image stays held for the page, so its streams can come out here.
 		const swept = { sweep, jpeg, paletteStego, audio };
 		const streams = await walk.streams(0, '', [
-			...leadsOf(bytes, pixels.inflated, held.image, swept),
+			...leadsOf(bytes, pixels.inflated, held.image, swept, samples),
 			...heldLeads(bytes, pdf, sqlite, pcap),
 			...hiddenLeads(bytes),
 			...codes
@@ -2926,10 +2955,15 @@ async function analyseRoot(
 }
 
 /** Decodes a file's pixels again, for the page to ask about once another file has replaced it. */
-async function hold(id: number, bytes: Uint8Array): Promise<AnalysisResponse> {
+async function hold(
+	id: number,
+	bytes: Uint8Array,
+	sound?: Sound | null
+): Promise<AnalysisResponse> {
 	await ready;
 	cached?.image?.free();
-	cached = { id, bytes, inflated: new Uint8Array(), image: null };
+	const samples = sound && 'wav' in sound ? new Uint8Array(sound.wav) : null;
+	cached = { id, bytes, inflated: new Uint8Array(), image: null, sound: samples };
 	const png = (JSON.parse(png_structure(bytes, '')) as Structure | null)?.signature === true;
 	cached.inflated = pixelInput(bytes, png, ROOT_PIXEL_LIMIT).inflated;
 	cached.image = new DecodedPixels(bytes, cached.inflated);
@@ -3158,7 +3192,13 @@ async function extractAudio(
 		label: `${label} · bit ${bit} · ${msbFirst ? 'msb' : 'lsb'} first`,
 		// Rust takes a negative index to mean every channel interleaved, since
 		// wasm-bindgen has no Option<usize> across the boundary.
-		bytes: wav_lsb_extract(cached.bytes, channelIndex ?? -1, bit, msbFirst, EXTRACT_LIMIT)
+		bytes: wav_lsb_extract(
+			cached.sound ?? cached.bytes,
+			channelIndex ?? -1,
+			bit,
+			msbFirst,
+			EXTRACT_LIMIT
+		)
 	};
 }
 
@@ -3337,11 +3377,12 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 				request.name,
 				new Uint8Array(request.bytes),
 				request.flagTags,
-				request.known
+				request.known,
+				request.sound
 			);
 		case 'hold':
 			// What can't be decoded has no pixels to ask for, and the rest of the file is still held.
-			return hold(request.id, new Uint8Array(request.bytes)).catch(() => ({
+			return hold(request.id, new Uint8Array(request.bytes), request.sound).catch(() => ({
 				id: request.id,
 				status: 'held'
 			}));

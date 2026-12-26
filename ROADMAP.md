@@ -12,6 +12,8 @@ or on your own machine for Remora's scanner.
       pair, each one run through the steganography detectors as an image of
       its own
 - [x] WAV, 8 through 32-bit, mono or multichannel
+- [x] FLAC, MP3 and Ogg, decoded by your browser, up to 57.6 million samples (ten
+      minutes of 48 kHz stereo)
 - [x] JPEG structure, and the compressed numbers underneath it, baseline or
       progressive
 - [x] A string you paste, which needs no file at all
