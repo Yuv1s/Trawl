@@ -141,13 +141,29 @@ function mp3Frame(bytes: Uint8Array, at: number): { length: number; samples: num
 	};
 }
 
+const layer3Frame = (bytes: Uint8Array, at: number) =>
+	(bytes[at + 1] & 6) === 2 ? mp3Frame(bytes, at) : null;
+
+/**
+ * Counts the most that frames which do not overlap can hold. A crafted file can lead any one walk
+ * from frame to frame away from the frames a decoder reads, but no walk finds more than this.
+ */
 function* mp3Pieces(bytes: Uint8Array): Generator<Piece> {
-	for (let at = 0; at >= 0;) {
-		const frame = mp3Frame(bytes, at);
-		if (frame) yield { at, samples: frame.samples };
-		// A frame is only stepped over when another follows, or a false one could hide many.
-		if (frame && mp3Frame(bytes, at + frame.length)) at += frame.length;
-		else at = bytes.indexOf(0xff, at + 1);
+	/** The most held by frames that end at each of the next places, as no frame is this long. */
+	const ends = new Float64Array(4096);
+	let ended = 0;
+	let told = 0;
+	for (let at = 0; at < bytes.length; at++) {
+		const slot = at % ends.length;
+		if (ends[slot] > ended) ended = ends[slot];
+		ends[slot] = 0;
+		const frame = bytes[at] === 0xff ? mp3Frame(bytes, at) : null;
+		if (!frame) continue;
+		const held = ended + frame.samples;
+		const end = (at + frame.length) % ends.length;
+		ends[end] = Math.max(ends[end], held);
+		yield { at, samples: Math.max(0, held - told) };
+		told = Math.max(told, held);
 	}
 }
 
@@ -182,8 +198,8 @@ function soundStart(bytes: Uint8Array): number {
 	while (at > 0 && bytes[at] === 0) at++;
 	if (at === 0 || starts(bytes, 'fLaC', at) || starts(bytes, 'OggS', at)) return at;
 	for (let i = at; i < at + 65_536; i++) {
-		const frame = (bytes[i + 1] & 6) === 2 && mp3Frame(bytes, i);
-		if (frame && mp3Frame(bytes, i + frame.length)) return i;
+		const frame = layer3Frame(bytes, i);
+		if (frame && layer3Frame(bytes, i + frame.length)) return i;
 	}
 	return at;
 }
@@ -203,7 +219,7 @@ function piecesOf(bytes: Uint8Array): { pieces: Iterable<Piece>; lead: number[] 
 	const first = starts(bytes, 'OggS\0\x02') || starts(bytes, 'OggS\0\x06');
 	if (first) return { pieces: oggPieces(bytes), lead: [] };
 	// Text in UTF-16 opens the way layer 1 does.
-	if ((bytes[1] & 6) !== 2 || !mp3Frame(bytes, 0)) return null;
+	if (!layer3Frame(bytes, 0)) return null;
 	if (holdsAac(bytes)) throw new Error('AAC inside an MP3');
 	return { pieces: mp3Pieces(bytes), lead: TAG };
 }

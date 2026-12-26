@@ -136,6 +136,33 @@ describe('what the browser is given to decode', () => {
 		expect(given).toEqual([10 + 36 + fits * size]);
 	});
 
+	it('counts the frames of layer 3 hidden inside one of layer 1', async () => {
+		// 768 bytes of layer 1, holding 31 frames of layer 3 that are 24 bytes each.
+		const small = [0xff, 0xf3, 0x14, 0, ...new Array(20).fill(0)];
+		const file = new Uint8Array(24 + 768 * 2000);
+		file.set(small);
+		for (let at = 24; at < file.length; at += 768) {
+			file.set([0xff, 0xf7, 0xe8, 0], at);
+			for (let i = 0; i < 31; i++) file.set(small, at + 24 + i * 24);
+		}
+		const given = decoder();
+		await soundOf(file.buffer);
+		expect(given[0] / 768).toBeCloseTo(LIMIT / (31 * 576 * 2 * 2), 0);
+	});
+
+	it('is not led past frames by false ones between them', async () => {
+		// Frames of 24 bytes, a gap, then more of them with a false frame of 1440 bytes in every
+		// sixtieth, so a walk that starts on the first false one goes from each to the next.
+		const small = [0xff, 0xf3, 0x14, 0, ...new Array(20).fill(0)];
+		const file = new Uint8Array(24 * 60_000);
+		for (let at = 0; at < file.length; at += 24) file.set(small, at);
+		for (let at = 240 + 16; at < file.length; at += 1440) file.set([0xff, 0xfb, 0xe8, 0], at);
+		file[240 + 24] = 0;
+		const given = decoder();
+		await soundOf(file.buffer);
+		expect(given[0] / 24).toBeCloseTo(LIMIT / (576 * 2 * 2), -3);
+	});
+
 	const page = (flags: number, lengths: number[], body: number[]) => [
 		...[0x4f, 0x67, 0x67, 0x53, 0, flags],
 		...new Array(20).fill(0),
