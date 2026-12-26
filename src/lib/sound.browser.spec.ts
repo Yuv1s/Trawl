@@ -37,65 +37,185 @@ async function read(name: string, bytes: ArrayBuffer, ...then: AnalysisRequest[]
 	}
 }
 
-describe('a decoder that', () => {
+/** A FLAC of `count` silent frames, 12 or 13 bytes each and 65,535 samples long. */
+function quietFlac(count: number) {
+	const check = (data: number[], poly: number, top: number) =>
+		data.reduce((crc, byte) => {
+			crc ^= byte * (top / 128);
+			for (let bit = 0; bit < 8; bit++) crc = crc & top ? (crc << 1) ^ poly : crc << 1;
+			return crc & (top * 2 - 1);
+		}, 0);
+	const info = [255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0x0b, 0xb8, 0, 0xf0, 0, 0, 0, 0];
+	const file = [0x66, 0x4c, 0x61, 0x43, 0x80, 0, 0, 34, ...info, ...new Array(16).fill(0)];
+	const at: number[] = [];
+	for (let n = 0; n < count; n++) {
+		at.push(file.length);
+		const number = n < 128 ? [n] : [0xc0 | (n >> 6), 0x80 | (n & 63)];
+		const frame = [0xff, 0xf8, 0x70, 0x08, ...number, 0xff, 0xfe];
+		frame.push(check(frame, 0x07, 0x80), 0, 0, 0);
+		const crc = check(frame, 0x8005, 0x8000);
+		file.push(...frame, crc >> 8, crc & 255);
+	}
+	return { bytes: new Uint8Array(file).buffer, at };
+}
+
+describe('what the browser is given to decode', () => {
 	afterEach(() => vi.unstubAllGlobals());
 
-	/** Stands in for the browser's decoder, and lists how much it was given each time. */
-	const decoder = (samplesIn: (size: number) => number, channel = () => new Float32Array(9)) => {
+	/** Stands in for the browser's decoder, and lists how much it was given. */
+	const decoder = (channel = () => new Float32Array(9)) => {
 		const given: number[] = [];
 		vi.stubGlobal(
 			'OfflineAudioContext',
 			class {
 				async decodeAudioData({ byteLength }: ArrayBuffer) {
 					given.push(byteLength);
-					const length = samplesIn(byteLength);
-					return { length, numberOfChannels: 1, getChannelData: channel };
+					return { length: 9, numberOfChannels: 1, getChannelData: channel };
 				}
 			}
 		);
 		return given;
 	};
-	const ogg = (size: number) => {
-		const file = new Uint8Array(size);
-		file.set(new TextEncoder().encode('OggS'));
-		return file.buffer;
-	};
+	const LIMIT = 57_600_000;
 
-	it('finds quiet first and dense sound after is not asked again and again', async () => {
-		const given = decoder(
-			(size) => 50_000_000 + size,
-			() => new Float32Array(0)
-		);
-		await soundOf(ogg(1 << 20));
-		expect(given.length).toBeLessThan(13);
+	it('stops where a small FLAC of silence reaches the limit', async () => {
+		const real = await soundOf(quietFlac(3).bytes);
+		expect(real).toMatchObject({ exact: true, cutAt: null });
+		if (!real || !('wav' in real)) throw new Error('not decoded');
+		expect(real.wav.byteLength).toBe(44 + 3 * 65_535 * 2);
+
+		const { bytes, at } = quietFlac(2000);
+		const given = decoder();
+		expect(await soundOf(bytes)).toMatchObject({ cutAt: 9 / 48_000 });
+		expect(given).toEqual([at[Math.floor(LIMIT / 65_535)]]);
 	});
 
-	it('lands just under the limit still gets a file that ends there', async () => {
-		const given = decoder(
-			(size) => Math.round(size * 3400),
-			() => new Float32Array(0)
-		);
-		await soundOf(ogg(16_900));
-		expect(given.at(-1)).toBe(16_900);
+	it.each([
+		['MP3', MP3],
+		['Opus', OPUS]
+	])('stops where a long %s reaches the limit', async (_, packed) => {
+		const one = new Uint8Array(unbase64(packed));
+		const context = new OfflineAudioContext(1, 1, 48_000);
+		const { length } = await context.decodeAudioData(one.slice().buffer);
+		const copies = Math.ceil((LIMIT * 1.3) / length);
+		const file = new Uint8Array(one.length * copies);
+		for (let i = 0; i < copies; i++) file.set(one, i * one.length);
+
+		const given = decoder();
+		await soundOf(file.buffer);
+		const share = (given[0] / one.length) * (length / LIMIT);
+		expect(share).toBeGreaterThan(0.9);
+		expect(share).toBeLessThan(1.03);
 	});
 
-	it('fails on the whole file leaves what it read, marked as cut', async () => {
-		const file = ogg(20_000);
-		decoder((size) => {
-			if (size === file.byteLength) throw new Error('a damaged end');
-			return 9;
-		});
-		expect(await soundOf(file)).toMatchObject({ cutAt: 9 / 48_000 });
+	it('counts what a false frame claims to hold', async () => {
+		// 160 kbit/s at 8 kHz is 1440 bytes, with 72-byte frames of 8 kbit/s inside.
+		const small = [0xff, 0xe3, 0x18, 0];
+		const file = new Uint8Array(1440 * 1000);
+		for (let at = 0; at < file.length; at += 72) file.set(small, at);
+		for (let at = 0; at < file.length; at += 2880) {
+			file.set([0xff, 0xe3, 0xe8, 0], at);
+			file.fill(0, at + 1440, at + 1444);
+		}
+		const given = decoder();
+		await soundOf(file.buffer);
+		expect(given[0]).toBeLessThan(1440 * 500);
 	});
 
-	it('runs out of memory gives an error, not a throw', async () => {
-		decoder(
-			() => 9,
-			() => {
-				throw new RangeError('Array buffer allocation failed');
+	it('counts the packets of a Vorbis file, and one that runs over pages once', async () => {
+		const page = (flags: number, lengths: number[], body: number[]) => [
+			...[0x4f, 0x67, 0x67, 0x53, 0, flags],
+			...new Array(20).fill(0),
+			...[lengths.length, ...lengths, ...body]
+		];
+		// Stereo at 24 kHz with blocks of 2048, so a packet is 1024 * 2 * 2 samples.
+		const head = [1, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73, 0, 0, 0, 0, 2, 0xc0, 0x5d, 0, 0];
+		const first = page(2, [30], [...head, ...new Array(12).fill(0), 0xb8, 1]);
+		const over = [page(0, [255], new Array(255).fill(0)), page(1, [1, 1], [0, 0])].flat();
+		const file = new Uint8Array(first.length + over.length * 10_000);
+		file.set(first);
+		for (let i = 0; i < 10_000; i++) file.set(over, first.length + i * over.length);
+		const given = decoder();
+		await soundOf(file.buffer);
+		const fits = Math.floor(LIMIT / 4096);
+		expect(given).toEqual([first.length + (fits / 2) * over.length]);
+	});
+
+	it('leaves out what stands before the sound, and never hands over what an MP4 can open with', async () => {
+		const tag = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0];
+		const { bytes } = quietFlac(3);
+		const tagged = new Uint8Array([...tag, 0, 0, 0, ...new Uint8Array(bytes)]);
+		expect(await soundOf(tagged.buffer)).toMatchObject({ exact: true, cutAt: null });
+
+		const taken: Uint8Array[] = [];
+		vi.stubGlobal(
+			'OfflineAudioContext',
+			class {
+				async decodeAudioData(data: ArrayBuffer) {
+					taken.push(new Uint8Array(data));
+					throw new Error();
+				}
 			}
 		);
-		expect(await soundOf(ogg(20))).toEqual({ error: 'this browser could not decode the sound' });
+		const box = [0x6d, 0x6f, 0x6f, 0x76];
+		const magics = [
+			[0xff, 0xe3, 0x18, 0],
+			[0x4f, 0x67, 0x67, 0x53],
+			[0x66, 0x4c, 0x61, 0x43]
+		];
+		for (const magic of magics)
+			await soundOf(new Uint8Array([...magic, ...box, ...new Array(200).fill(0)]).buffer);
+		expect(taken.map((data) => [...data.subarray(0, 18)])).toEqual([
+			[...tag, ...magics[0], ...box]
+		]);
+	});
+
+	it('refuses an MP3 with AAC inside, which a browser would decode instead', async () => {
+		const given = decoder();
+		const aac = [0xff, 0xf1, 0x4c, 0x80, 0x01, 0x1f, 0xfc, 0];
+		const file = new Uint8Array([0xff, 0xe3, 0x18, 0, 7, ...aac, ...aac, ...aac]);
+		expect(await soundOf(file.buffer)).toHaveProperty('error');
+
+		// An Ogg whose first page has flags no Ogg has is AAC to a browser too.
+		const ogg = new Uint8Array(unbase64(OPUS));
+		ogg[5] = 8;
+		expect(await soundOf(new Uint8Array([...ogg, ...aac, ...aac, ...aac]).buffer)).toBeNull();
+		expect(given).toEqual([]);
+	});
+
+	it.each([
+		['packets', [0x4f, 0x67, 0x67, 0x53, 0, 2, 0, 0, 0xff]],
+		['empty pages', [0x4f, 0x67, 0x67, 0x53, 0, 2, 0, 0, 0]]
+	])('gives up soon on a file built to stall the count with %s', async (_, page) => {
+		const given = decoder();
+		const file = new Uint8Array(30_000_000);
+		for (let at = 0; at < file.length; at += page.length)
+			file.set(page.slice(0, file.length - at), at);
+		const started = performance.now();
+		expect(await soundOf(file.buffer)).toHaveProperty('error');
+		expect(performance.now() - started).toBeLessThan(1500);
+		expect(given).toEqual([]);
+	});
+
+	it('is nothing when a tag hides another format or no sound can be counted', async () => {
+		const given = decoder();
+		const error = { error: 'this browser could not decode the sound' };
+		const tag = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0];
+		const video = new TextEncoder().encode('\0\0\0\x18ftypisom');
+		expect(await soundOf(new Uint8Array([...tag, ...video]).buffer)).toEqual(error);
+		expect(await soundOf(new TextEncoder().encode('OggS\0\x02').buffer as ArrayBuffer)).toEqual(
+			error
+		);
+		expect(given).toEqual([]);
+	});
+
+	it('gives an error, not a throw, when memory runs out', async () => {
+		decoder(() => {
+			throw new RangeError('Array buffer allocation failed');
+		});
+		expect(await soundOf(quietFlac(1).bytes)).toEqual({
+			error: 'this browser could not decode the sound'
+		});
 	});
 });
 
@@ -144,12 +264,13 @@ describe('compressed sound', () => {
 		expect(await soundOf(new ArrayBuffer(0))).toBeNull();
 	});
 
-	it('decodes past a picture in the tags that fills the first step', async () => {
+	it('decodes past a picture in the tags and what a tagger left after them', async () => {
 		const frames = new Uint8Array(unbase64(MP3));
 		const size = 100_000;
-		const file = new Uint8Array(10 + size + frames.length);
+		const file = new Uint8Array(10 + size + 50 + frames.length);
 		file.set([0x49, 0x44, 0x33, 4, 0, 0, 0, size >> 14, (size >> 7) & 127, size & 127]);
-		file.set(frames, 10 + size);
+		file.fill(0x55, 10 + size);
+		file.set(frames, 10 + size + 50);
 		expect(await soundOf(file.buffer)).toMatchObject({ exact: false, cutAt: null });
 	});
 });
