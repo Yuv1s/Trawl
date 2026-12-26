@@ -122,12 +122,57 @@ describe('what the browser is given to decode', () => {
 		expect(given[0]).toBeLessThan(1440 * 500);
 	});
 
-	it('counts the packets of a Vorbis file, and one that runs over pages once', async () => {
-		const page = (flags: number, lengths: number[], body: number[]) => [
-			...[0x4f, 0x67, 0x67, 0x53, 0, flags],
-			...new Array(20).fill(0),
-			...[lengths.length, ...lengths, ...body]
+	it.each([
+		['2', [0xff, 0xf5, 0x18, 0], 72, 1152 * 3 * 2],
+		['1', [0xff, 0xf7, 0x18, 0], 96, 384 * 3 * 2]
+	])('counts the frames of layer %s an MP3 goes on in', async (_, frame, size, samples) => {
+		const file = new Uint8Array(size * 60_000);
+		for (let at = 0; at < file.length; at += size) file.set(frame, at);
+		// One frame of layer 3 at 8 kbit/s and 16 kHz, 36 bytes long.
+		const open = [0xff, 0xf3, 0x18, 0, ...new Array(32).fill(0)];
+		const given = decoder();
+		await soundOf(new Uint8Array([...open, ...file]).buffer);
+		const fits = Math.floor((LIMIT - 576 * 3 * 2) / samples);
+		expect(given).toEqual([10 + 36 + fits * size]);
+	});
+
+	const page = (flags: number, lengths: number[], body: number[]) => [
+		...[0x4f, 0x67, 0x67, 0x53, 0, flags],
+		...new Array(20).fill(0),
+		...[lengths.length, ...lengths, ...body]
+	];
+
+	it('refuses an Ogg with a codec it does not count, wherever its stream starts', async () => {
+		const given = decoder();
+		const opus = new Uint8Array(unbase64(OPUS));
+		const other = page(2, [9], [1, ...new TextEncoder().encode('audio'), 0, 0, 0]);
+		const later = [...other];
+		later[5] = 0;
+		later[14] = 9;
+		for (const file of [other.concat(...opus), [...opus, ...other], [...opus, ...later]])
+			expect(await soundOf(new Uint8Array(file).buffer)).toHaveProperty('error');
+		expect(given).toEqual([]);
+	});
+
+	it('counts a later stream with the channels of the first', async () => {
+		const head = (channels: number) => [
+			...new TextEncoder().encode('OpusHead'),
+			...[1, channels, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 		];
+		// A second of packets of 20 ms each, over and over.
+		const packets = page(0, new Array(50).fill(3), new Array(50).fill([8, 0, 0]).flat());
+		const second = page(2, [19], head(1));
+		second[14] = packets[14] = 9;
+		const open = [...page(2, [19], head(2)), ...second];
+		const file = new Uint8Array(open.length + packets.length * 1000);
+		file.set(open);
+		for (let i = 0; i < 1000; i++) file.set(packets, open.length + i * packets.length);
+		const given = decoder();
+		await soundOf(file.buffer);
+		expect(given).toEqual([open.length + 600 * packets.length]);
+	});
+
+	it('counts the packets of a Vorbis file, and one that runs over pages once', async () => {
 		// Stereo at 24 kHz with blocks of 2048, so a packet is 1024 * 2 * 2 samples.
 		const head = [1, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73, 0, 0, 0, 0, 2, 0xc0, 0x5d, 0, 0];
 		const first = page(2, [30], [...head, ...new Array(12).fill(0), 0xb8, 1]);

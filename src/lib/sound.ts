@@ -9,9 +9,16 @@ const PIECES_READ = 2_000_000;
 
 const UNDECODED = 'this browser could not decode the sound';
 
-/** Kilobits a second an MP3 frame can have, in MPEG 1 and in the lower rates of MPEG 2. */
-const FULL_RATES = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+/** Kilobits a second a frame of layer 3, 2 or 1 can have, in MPEG 1 and in the lower rates of MPEG 2. */
 const HALF_RATES = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const RATES = {
+	full: [
+		[32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+		[32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+		[32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448]
+	],
+	half: [HALF_RATES, HALF_RATES, [32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256]]
+};
 
 /** How many samples the next piece of a sound holds, and where that piece starts. */
 type Piece = { at: number; samples: number };
@@ -68,8 +75,9 @@ function opusPacket(first: number, second: number): number {
 }
 
 function* oggPieces(bytes: Uint8Array): Generator<Piece> {
-	/** The most each codec's packets can hold in a stream, whose first packet can come twice. */
-	const streams = new Map<number, { opus: number; vorbis: number; flac: number }>();
+	/** The most a packet of each codec can hold, over all streams, as a decoder can keep the first. */
+	const most = { opus: 0, vorbis: 0, flac: 0 };
+	const streams = new Set<number>();
 	// A decoder drops a page that does not check and reads on inside it, so every page counts,
 	// even one another page claims to hold.
 	for (let page = 0; page >= 0; page = bytes.indexOf(0x4f, page + 1)) {
@@ -80,25 +88,26 @@ function* oggPieces(bytes: Uint8Array): Generator<Piece> {
 		const lengths = bytes.subarray(page + 27, page + 27 + bytes[page + 26]);
 		let at = page + 27 + bytes[page + 26];
 		let fresh = !(bytes[page + 5] & 1);
-		let most = streams.get(serial);
-		const opens = (magic: string) => {
-			if (!starts(bytes, magic, at)) return null;
-			if (!most) streams.set(serial, (most = { opus: 0, vorbis: 0, flac: 0 }));
-			return most;
-		};
+		const opens = (magic: string) => starts(bytes, magic, at);
 		const [opus, vorbis, flac] = ['OpusHead', '\x01vorbis', '\x7fFLAC'].map(opens);
-		if (opus) opus.opus = Math.max(opus.opus, bytes[at + 9] || 0);
+		if (bytes[page + 5] & 2 || !streams.has(serial)) {
+			// Any other codec could be sound this does not count, unless it is one of these.
+			if (!opus && !vorbis && !flac && !opens('\x80theora') && !opens('fishead\0'))
+				throw new Error('an Ogg codec this does not count');
+			streams.add(serial);
+		}
+		if (opus) most.opus = Math.max(most.opus, bytes[at + 9] || 0);
 		if (vorbis) {
 			// shortcut: counts every block as a long one, so a sound with many short ones is cut
 			// early, read the modes in the setup header if that matters
 			const block = 2 ** (bytes[at + 28] >> 4);
 			const samples = (block / 2) * bytes[at + 11] * stretch(word(bytes, at + 12));
-			vorbis.vorbis = Math.max(vorbis.vorbis, samples || 0);
+			most.vorbis = Math.max(most.vorbis, samples || 0);
 		}
-		if (flac) flac.flac = Math.max(flac.flac, stretch(flacInfo(bytes.subarray(at + 9))?.rate ?? 0));
+		if (flac) most.flac = Math.max(most.flac, stretch(flacInfo(bytes.subarray(at + 9))?.rate ?? 0));
 		for (const length of lengths) {
 			let samples = 0;
-			if (most && fresh && at + 1 < bytes.length)
+			if (fresh && at + 1 < bytes.length)
 				samples = Math.max(
 					opusPacket(bytes[at], bytes[at + 1]) * most.opus,
 					bytes[at] & 1 ? 0 : most.vorbis,
@@ -111,19 +120,24 @@ function* oggPieces(bytes: Uint8Array): Generator<Piece> {
 	}
 }
 
-/** The length of the MP3 frame at `at` and its samples over all its channels, if one is there. */
+/**
+ * The length of the MPEG audio frame at `at` and its samples over all its channels, if one is
+ * there. An MP3 decoder reads layers 1 and 2 as well, so an MP3 can go on in either.
+ */
 function mp3Frame(bytes: Uint8Array, at: number): { length: number; samples: number } | null {
 	const kind = bytes[at + 1];
-	if (bytes[at] !== 0xff || (kind & 0xe6) !== 0xe2 || at + 4 > bytes.length) return null;
+	const layer = 4 - ((kind >> 1) & 3);
+	if (bytes[at] !== 0xff || kind < 0xe0 || layer > 3 || at + 4 > bytes.length) return null;
 	const version = (kind >> 3) & 3;
 	const [rates, layout] = [bytes[at + 2], bytes[at + 3]];
-	const kilobits = (version === 3 ? FULL_RATES : HALF_RATES)[(rates >> 4) - 1];
+	const kilobits = RATES[version === 3 ? 'full' : 'half'][3 - layer][(rates >> 4) - 1];
 	const rate = [44_100, 48_000, 32_000][(rates >> 2) & 3] / [4, NaN, 2, 1][version];
 	if (!kilobits || !rate) return null;
-	const slots = version === 3 ? 144 : 72;
+	const samples = layer === 1 ? 384 : layer === 3 && version !== 3 ? 576 : 1152;
+	const slot = layer === 1 ? 4 : 1;
 	return {
-		length: Math.floor((slots * kilobits * 1000) / rate) + ((rates >> 1) & 1),
-		samples: slots * 8 * (layout >> 6 === 3 ? 1 : 2) * stretch(rate)
+		length: (Math.floor((samples * kilobits * 125) / rate / slot) + ((rates >> 1) & 1)) * slot,
+		samples: samples * (layout >> 6 === 3 ? 1 : 2) * stretch(rate)
 	};
 }
 
@@ -168,7 +182,7 @@ function soundStart(bytes: Uint8Array): number {
 	while (at > 0 && bytes[at] === 0) at++;
 	if (at === 0 || starts(bytes, 'fLaC', at) || starts(bytes, 'OggS', at)) return at;
 	for (let i = at; i < at + 65_536; i++) {
-		const frame = mp3Frame(bytes, i);
+		const frame = (bytes[i + 1] & 6) === 2 && mp3Frame(bytes, i);
 		if (frame && mp3Frame(bytes, i + frame.length)) return i;
 	}
 	return at;
@@ -188,7 +202,8 @@ function piecesOf(bytes: Uint8Array): { pieces: Iterable<Piece>; lead: number[] 
 		return { pieces: flacPieces(bytes, ownRate(info.rate) ? 1 : stretch(info.rate)), lead: [] };
 	const first = starts(bytes, 'OggS\0\x02') || starts(bytes, 'OggS\0\x06');
 	if (first) return { pieces: oggPieces(bytes), lead: [] };
-	if (!mp3Frame(bytes, 0)) return null;
+	// Text in UTF-16 opens the way layer 1 does.
+	if ((bytes[1] & 6) !== 2 || !mp3Frame(bytes, 0)) return null;
 	if (holdsAac(bytes)) throw new Error('AAC inside an MP3');
 	return { pieces: mp3Pieces(bytes), lead: TAG };
 }
