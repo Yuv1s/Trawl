@@ -378,6 +378,12 @@
 									<dd class="mono">{short(found.q)}</dd>
 								</div>
 							{/if}
+							{#if found.r !== undefined}
+								<div>
+									<dt class="label">r</dt>
+									<dd class="mono">{short(found.r)}</dd>
+								</div>
+							{/if}
 							{#if found.d !== undefined}
 								<div>
 									<dt class="label">Private exponent</dt>

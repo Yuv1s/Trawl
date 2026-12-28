@@ -206,8 +206,8 @@ or on your own machine for Remora's scanner.
       together, Atbash and reversed, ordered by which of them decode onward.
       Answers that are tokens or keys read like nothing, and against those the
       scorer is blind, not wrong, so it stops guessing and hands over the list
-- [x] RSA: small exponent, close primes, a shared prime between two keys, and a
-      private exponent chosen too small
+- [x] RSA: small exponent, two or three close primes, a shared prime between two
+      keys, and a private exponent chosen too small
 
 ### Remora, the web-exploration half
 

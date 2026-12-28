@@ -13,6 +13,7 @@ import {
 	modpow,
 	parse,
 	sharedFactor,
+	threeClose,
 	toBytes,
 	wiener
 } from './rsa';
@@ -27,6 +28,7 @@ describe('a key built to waste time', () => {
 		const started = Date.now();
 
 		expect(fermat({ n: (1n << 2048n) + 1n, e: 65537n })).toBeNull();
+		expect(threeClose({ n: (1n << 8191n) + 1n, e: 65537n })).toBeNull();
 		expect(Date.now() - started).toBeLessThan(10_000);
 	});
 });
@@ -174,6 +176,47 @@ describe('attacks', () => {
 		const found = fermat({ n, e, c });
 		expect(found?.message).toBe('hi');
 		expect(found?.d).toBe(d);
+	});
+
+	it.each([
+		['apart', [1000003n, 1000033n, 1000037n]],
+		['with one used twice', [1000003n, 1000003n, 1000037n]],
+		['all the same', [1000003n, 1000003n, 1000003n]]
+	])('reads a message under three close primes, %s', (_, primes) => {
+		const n = primes.reduce((product, prime) => product * prime, 1n);
+		const found = threeClose({ n, e: 65537n, c: modpow(toNumber('three'), 65537n, n) });
+		expect([found?.p, found?.q, found?.r]).toEqual(primes);
+		expect(found?.message).toBe('three');
+	});
+
+	it('takes only primes for the three', () => {
+		// 1001 is 7 x 11 x 13, and the other two are prime.
+		expect(threeClose({ n: 1001n * 1009n * 1013n, e: 65537n })).toBeNull();
+		expect(threeClose({ n: 1000003n * 1000033n, e: 65537n })).toBeNull();
+		// 1194649 is 1093 squared, and passes a test in base 2 alone.
+		expect(threeClose({ n: 1194649n * 1194659n * 1194671n, e: 65537n })).toBeNull();
+	});
+
+	it('finds every prime of a small modulus', () => {
+		const n = 10007n * 10009n * 10037n;
+		const { recovered } = attack(`n = ${n}\ne = 65537\nc = ${modpow(toNumber('abc'), 65537n, n)}`);
+		expect(recovered.map(({ message }) => message)).toEqual(['abc', 'abc']);
+		expect(recovered[0]).toMatchObject({ p: 10007n, q: 10009n, r: 10037n });
+	});
+
+	it('uses a given p and q only when they make n', () => {
+		const primes = [1000003n, 1000033n, 1000037n];
+		const n = primes[0] * primes[1] * primes[2];
+		const c = modpow(toNumber('three'), 65537n, n);
+		const { recovered } = attack(
+			`n = ${n}\ne = 65537\np = ${primes[0]}\nq = ${primes[1]}\nc = ${c}`
+		);
+		expect(recovered.map(({ message }) => message)).toEqual(['three']);
+	});
+
+	it('reads a message under one prime squared', () => {
+		const n = 1000003n ** 2n;
+		expect(fermat({ n, e: 65537n, c: modpow(toNumber('two'), 65537n, n) })?.message).toBe('two');
 	});
 
 	it('breaks two keys that share a prime', () => {

@@ -1,4 +1,16 @@
-import { fermat, gcd, invert, iroot, messageBytes, modpow, parse, RSA_LIMIT, wiener } from './rsa';
+import {
+	fermat,
+	gcd,
+	invert,
+	iroot,
+	messageBytes,
+	modpow,
+	parse,
+	RSA_LIMIT,
+	threeClose,
+	totient,
+	wiener
+} from './rsa';
 
 export const KEY_SIZE = 64 << 10;
 export const MODULI_TRIED = 64;
@@ -40,7 +52,7 @@ export type RsaLeft = {
 export type RsaSolved = { found: RsaFound[]; left: RsaLeft; spent: number };
 
 type Values = Partial<Record<'n' | 'e' | 'c' | 'd' | 'p' | 'q', bigint>>;
-type Private = { d?: bigint; p?: bigint; q?: bigint; how: string; from: number[] };
+type Private = { d?: bigint; p?: bigint; q?: bigint; r?: bigint; how: string; from: number[] };
 type Modulus = {
 	n: bigint;
 	/** In bytes. */
@@ -279,6 +291,8 @@ function looseNumber(bytes: Uint8Array, lengths: Set<number>): bigint | null {
 	return lengths.has(bytes.length) ? toNumber(bytes) : null;
 }
 
+const phiOf = (p: bigint, q: bigint, r?: bigint) => totient(r ? [p, q, r] : [p, q]);
+
 /** Whether taking `d` undoes `e`, on a number that is not its own power. */
 const undoes = (d: bigint, e: bigint, n: bigint) => modpow(modpow(2n, e, n), d, n) === 2n;
 
@@ -434,7 +448,7 @@ export function solveSet(
 		const e = one.e ?? own;
 		let { d } = key;
 		if (key.p && key.q && (e || !d))
-			d = invert(e ?? 65537n, (key.p - 1n) * (key.q - 1n)) ?? undefined;
+			d = invert(e ?? 65537n, phiOf(key.p, key.q, key.r)) ?? undefined;
 		if (!d || (e && !undoes(d, e, n))) return;
 		const messages: bigint[] = [];
 		for (const block of one.blocks) {
@@ -502,18 +516,18 @@ export function solveSet(
 			(key) =>
 				!key.key && ciphertexts.some((one) => !one.done && !one.walked && one.fits.includes(key))
 		);
-	for (const attack of [wiener, fermat]) {
+	for (const attack of [wiener, threeClose, fermat]) {
 		for (const modulus of waiting()) {
 			if (late()) continue;
 			const { n, e, from } = modulus;
 			const budget = Math.min(FERMAT_TIME, time - spent());
-			const factors = attack === fermat ? fermat({ n, e }, budget) : wiener({ n, e });
-			if (!factors?.p || !factors.q || factors.p === factors.q) continue;
+			const factors = attack({ n, e }, budget);
+			if (!factors?.p || !factors.q || (factors.p === factors.q && !factors.r)) continue;
 			const how =
-				attack === fermat
-					? 'because its primes are too close together'
-					: 'because its private exponent is too small';
-			modulus.key = { p: factors.p, q: factors.q, how, from: [from] };
+				attack === wiener
+					? 'because its private exponent is too small'
+					: 'because its primes are too close together';
+			modulus.key = { p: factors.p, q: factors.q, r: factors.r, how, from: [from] };
 			broken.add(modulus);
 			decryptAll(modulus);
 		}
@@ -521,9 +535,9 @@ export function solveSet(
 
 	for (const { n, e, key, used } of broken) {
 		if (used || !key?.p || !key.q || late()) continue;
-		const d = e && invert(e, (key.p - 1n) * (key.q - 1n));
+		const d = e && invert(e, phiOf(key.p, key.q, key.r));
 		if (d && e && !undoes(d, e, n)) continue;
-		const lines = Object.entries({ n, e, p: key.p, q: key.q, d: d || undefined })
+		const lines = Object.entries({ n, e, p: key.p, q: key.q, r: key.r, d: d || undefined })
 			.filter(([, value]) => value !== undefined)
 			.map(([name, value]) => `${name} = ${value}\n`);
 		const bytes = new TextEncoder().encode(lines.join(''));

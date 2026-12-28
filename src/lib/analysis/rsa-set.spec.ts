@@ -177,6 +177,28 @@ describe('a key in one file and a ciphertext in another', () => {
 		}
 	});
 
+	it.each([
+		['three close primes', near],
+		['two close primes, one used twice', p1]
+	])('breaks a public key made of %s', (_, second) => {
+		const third = prime(near + 2n);
+		const n = p1 * second * third;
+		const pub = file('pub.txt', `n = ${n}\ne = 65537`);
+		const how = 'because its primes are too close together';
+		const sealed = file('flag.enc', `${modpow(toNumber(utf8(FLAG)), 65537n, n)}`);
+		expect(both([sealed, pub]).made).toEqual([
+			{ how, key: false, text: FLAG, from: ['flag.enc', 'pub.txt'] }
+		]);
+
+		const other = file(
+			'other.enc',
+			`${modpow(toNumber(new Uint8Array(150).fill(200)), 65537n, n)}`
+		);
+		const [key] = both([other, pub]).made;
+		expect(key).toMatchObject({ how, key: true, from: ['pub.txt'] });
+		expect(key.text).toContain(`r = ${third}\n`);
+	});
+
 	it('takes the root of a small message under e = 3', () => {
 		const { made } = both([
 			file('flag.enc', `${encrypt(utf8(FLAG), cubed)}`),

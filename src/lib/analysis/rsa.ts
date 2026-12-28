@@ -31,6 +31,8 @@ export type Recovery = {
 	because: string;
 	p?: bigint;
 	q?: bigint;
+	/** A third prime, in a key built from three. */
+	r?: bigint;
 	d?: bigint;
 	/** The decrypted message, when there was a ciphertext to decrypt. */
 	message?: string;
@@ -159,25 +161,46 @@ export function parse(text: string): Parameters {
 	return found;
 }
 
+/** Miller-Rabin over the first twelve primes, for odd numbers. */
+function isPrime(value: bigint): boolean {
+	let odd = value - ONE;
+	let halvings = 0;
+	for (; !(odd & ONE); halvings++) odd >>= ONE;
+
+	return [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n].every((base) => {
+		if (value % base === ZERO) return value === base;
+		let power = modpow(base, odd, value);
+		if (power === ONE) return true;
+		for (let i = 1; i < halvings && power !== value - ONE; i++) power = (power * power) % value;
+		return power === value - ONE;
+	});
+}
+
+/** Euler's totient of the product of these primes, where one can come more than once. */
+export function totient(primes: bigint[]): bigint {
+	return primes.reduce((phi, p, at) => phi * (primes.indexOf(p) === at ? p - ONE : p), ONE);
+}
+
 /** Decrypts once the factors are known. */
 function finish(
 	attack: string,
 	because: string,
-	p: bigint,
-	q: bigint,
+	primes: bigint[],
 	e: bigint,
 	c?: bigint
 ): Recovery {
-	const phi = (p - ONE) * (q - ONE);
-	const d = invert(e, phi);
+	const [p, q, r] = primes;
+	const n = primes.reduce((product, prime) => product * prime, ONE);
+	const d = invert(e, totient(primes));
 
 	return {
 		attack,
 		because,
 		p,
 		q,
+		r,
 		d: d ?? undefined,
-		message: d && c !== undefined ? toBytes(modpow(c, d, p * q)) : undefined
+		message: d && c !== undefined ? toBytes(modpow(c, d, n)) : undefined
 	};
 }
 
@@ -236,8 +259,7 @@ export function fermat(found: Parameters, budget = FERMAT_BUDGET_MS): Recovery |
 				return finish(
 					'Fermat factorisation',
 					`p and q differ by only ${(p - q).toString()}, so they sit either side of the square root of n`,
-					p,
-					q,
+					[p, q],
 					e ?? 65537n,
 					found.c
 				);
@@ -248,6 +270,48 @@ export function fermat(found: Parameters, budget = FERMAT_BUDGET_MS): Recovery |
 	}
 
 	return null;
+}
+
+/** How far either side of the cube root to look, in odd numbers. */
+const CUBE_ROOT_STEPS = 10_000;
+
+/**
+ * Three primes picked too close together.
+ *
+ * They sit around the cube root of n, so dividing by each odd number outward
+ * from there meets all three.
+ */
+export function threeClose(found: Parameters, budget = FERMAT_BUDGET_MS): Recovery | null {
+	const { n } = found;
+	if (n === undefined || n <= ONE || !(n & ONE)) return null;
+
+	const middle = iroot(n, 3n).root | ONE;
+	const started = Date.now();
+	const primes: bigint[] = [];
+	let rest = n;
+	for (let step = 0; step < CUBE_ROOT_STEPS && rest > ONE; step++) {
+		if (Date.now() - started > budget) return null;
+
+		const away = BigInt(step * 2);
+		for (const factor of new Set([middle - away, middle + away])) {
+			while (factor > ONE && rest % factor === ZERO) {
+				primes.push(factor);
+				rest /= factor;
+			}
+		}
+	}
+	if (rest > ONE || primes.length !== 3 || !primes.every(isPrime)) return null;
+
+	const [low, , high] = primes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+	return finish(
+		'Three close primes',
+		low === high
+			? 'n is one prime cubed, so its cube root is that prime'
+			: `n is three primes that differ by only ${high - low}, so they sit around its cube root`,
+		primes,
+		found.e ?? 65537n,
+		found.c
+	);
 }
 
 /**
@@ -268,8 +332,7 @@ export function sharedFactor(found: Parameters): Recovery | null {
 	return finish(
 		'Shared prime between two keys',
 		'Two moduli have a factor in common, which a common divisor finds without factoring either',
-		shared,
-		other,
+		[shared, other],
 		e ?? 65537n,
 		found.c
 	);
@@ -335,12 +398,11 @@ export function wiener(found: Parameters): Recovery | null {
 export function known(found: Parameters): Recovery | null {
 	const { n, e, c, d, p, q } = found;
 
-	if (p !== undefined && q !== undefined) {
+	if (p !== undefined && q !== undefined && (n === undefined || p * q === n)) {
 		return finish(
 			'Factors were given',
 			'p and q were in the input, so nothing had to be broken',
-			p,
-			q,
+			[p, q],
 			e ?? 65537n,
 			found.c
 		);
@@ -359,17 +421,20 @@ export function known(found: Parameters): Recovery | null {
 
 	// A modulus small enough that trial division reaches its factors.
 	if (n !== undefined && n > ONE && n < 10n ** 14n) {
-		for (let factor = TWO; factor * factor <= n; factor += ONE) {
-			if (n % factor === ZERO) {
-				return finish(
-					'Modulus small enough to factor outright',
-					`n is only ${n.toString().length} digits, so its factors can simply be found`,
-					factor,
-					n / factor,
-					e ?? 65537n,
-					found.c
-				);
-			}
+		const primes: bigint[] = [];
+		let rest = n;
+		for (let factor = TWO; factor * factor <= rest; factor += ONE) {
+			for (; rest % factor === ZERO && rest > factor; rest /= factor) primes.push(factor);
+		}
+		primes.push(rest);
+		if (primes.length > 1) {
+			return finish(
+				'Modulus small enough to factor outright',
+				`n is only ${n.toString().length} digits, so its factors can simply be found: ${primes.join(', ')}`,
+				primes,
+				e ?? 65537n,
+				found.c
+			);
 		}
 	}
 
@@ -377,7 +442,7 @@ export function known(found: Parameters): Recovery | null {
 }
 
 /** Everything worth trying, in the order it is worth trying. */
-export const ATTACKS = [known, sharedFactor, cubeRoot, fermat, wiener] as const;
+export const ATTACKS = [known, sharedFactor, cubeRoot, fermat, threeClose, wiener] as const;
 
 export type Report = {
 	found: Parameters;
