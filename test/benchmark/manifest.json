@@ -174,7 +174,7 @@
 	{
 		"id": "sdctf-2022-needle-in-a-haystack",
 		"category": "archive",
-		"technique": "Every byte is rotated left by one bit; undoing the rotation gives a PNG showing the flag",
+		"technique": "One bit is put in front of the whole file; moving every bit back gives a PNG with the flag drawn in it",
 		"source": "https://github.com/acmucsd/sdctf-2022/tree/HEAD/forensics/educational%20-%20needle%20in%20a%20haystack",
 		"files": [
 			{

@@ -77,6 +77,8 @@ export type Survey = {
 	magic: MagicHit[];
 	/** Signatures left out because their kind's allowance ran out. */
 	magicOmitted?: number;
+	/** Set when nothing names the file until all its bits are moved back, 1 to 7 places. */
+	shifted?: { bits: number; label: string };
 	/** Null when the file carries no metadata block at all. */
 	exif: ExifEntry[] | null;
 	jpegSegments: JpegSegment[];
@@ -1020,7 +1022,7 @@ export type NestedArtifact = {
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
 	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
 	 *  `hidden` is a message in a text's unseen characters; `steghide` is a file steghide
-	 *  hid in it; `code` is what a QR code or a
+	 *  hid in it; `shifted` is the whole file with its bits moved back; `code` is what a QR code or a
 	 *  barcode in a picture says; `archive` is a file in a tar, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
 	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP direction, what a USB device
@@ -1035,6 +1037,7 @@ export type NestedArtifact = {
 		| 'audio'
 		| 'hidden'
 		| 'steghide'
+		| 'shifted'
 		| 'code'
 		| 'archive'
 		| 'pdf'

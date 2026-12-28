@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { findingsCount, statusChip } from './nested';
-	import type { MagicHit, NestedAnalysis } from '$lib/worker/protocol';
+	import type { MagicHit, NestedAnalysis, Survey } from '$lib/worker/protocol';
+	import { shiftBack } from '$lib/bits';
 	import { tally } from './tally';
 
 	let {
@@ -9,7 +10,8 @@
 		bytes,
 		onanalyse,
 		nested,
-		omitted = 0
+		omitted = 0,
+		shifted
 	}: {
 		hits: MagicHit[];
 		size: number;
@@ -18,6 +20,7 @@
 		nested?: NestedAnalysis | null;
 		/** Signatures the scan itself left out, past its allowance for their kind. */
 		omitted?: number;
+		shifted?: Survey['shifted'];
 	} = $props();
 
 	/** Rows drawn for each kind of signature, so a file of one kind cannot bury another. */
@@ -61,23 +64,24 @@
 		'RIFF container': 'wav'
 	};
 
-	/**
-	 * Hands the carved bytes to the browser as a download.
-	 *
-	 * The object URL is revoked on the next frame rather than immediately, since
-	 * revoking before the browser has started reading cancels the save.
-	 */
+	const nameOf = (stem: string, label: string) => `${stem}.${EXTENSIONS[label] ?? 'bin'}`;
+
 	function sliceOf(hit: MagicHit) {
 		return bytes.slice(hit.offset, hit.offset + hit.length);
 	}
 
-	function carve(hit: MagicHit) {
-		const slice = sliceOf(hit);
+	/**
+	 * Hands bytes to the browser as a download.
+	 *
+	 * The object URL is revoked on the next frame rather than immediately, since
+	 * revoking before the browser has started reading cancels the save.
+	 */
+	function save(slice: Uint8Array, name: string) {
 		const url = URL.createObjectURL(new Blob([slice as Uint8Array<ArrayBuffer>]));
 
 		const link = document.createElement('a');
 		link.href = url;
-		link.download = `carved-${hex(hit.offset)}.${EXTENSIONS[hit.label] ?? 'bin'}`;
+		link.download = name;
 		link.click();
 
 		requestAnimationFrame(() => URL.revokeObjectURL(url));
@@ -87,11 +91,34 @@
 		n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n.toLocaleString()} bytes`;
 </script>
 
+{#snippet actions(take: () => Uint8Array, name: string)}
+	<div class="actions">
+		{#if onanalyse}
+			<button type="button" onclick={() => onanalyse?.(take(), name)}>Analyse here</button>
+		{/if}
+		<button type="button" onclick={() => save(take(), name)}>Save file</button>
+	</div>
+{/snippet}
+
 {#if header}
 	<p class="lead">
 		This file starts with {startsWithVowel.test(header.label) ? 'an' : 'a'}
 		<strong>{header.label}</strong> signature.
 	</p>
+{/if}
+
+{#if shifted}
+	{@const { bits, label } = shifted}
+	<div class="shifted">
+		<div class="head">
+			<span class="label-text">{label}</span>
+			{@render actions(() => shiftBack(bytes, bits), nameOf('moved-back', label))}
+		</div>
+		<span class="muted">
+			Every bit of this file sits {bits} place{bits === 1 ? '' : 's'} late, which hides what it is. Trawl
+			moved them back.
+		</span>
+	</div>
 {/if}
 
 {#if embedded.length === 0}
@@ -108,21 +135,7 @@
 			<li>
 				<div class="head">
 					<span class="label-text">{hit.label}</span>
-					<div class="actions">
-						{#if onanalyse}
-							<button
-								type="button"
-								onclick={() =>
-									onanalyse?.(
-										sliceOf(hit),
-										`carved-${hex(hit.offset)}.${EXTENSIONS[hit.label] ?? 'bin'}`
-									)}
-							>
-								Analyse here
-							</button>
-						{/if}
-						<button type="button" onclick={() => carve(hit)}>Save file</button>
-					</div>
+					{@render actions(() => sliceOf(hit), nameOf(`carved-${hex(hit.offset)}`, hit.label))}
 				</div>
 				<span class="mono muted">
 					{kb(hit.length)} at {hex(hit.offset)}, {((hit.offset / size) * 100).toFixed(1)}% into the
@@ -189,7 +202,12 @@
 		gap: var(--s4);
 	}
 
-	.hits li {
+	.shifted {
+		margin-bottom: var(--s4);
+	}
+
+	.hits li,
+	.shifted {
 		display: grid;
 		gap: var(--s2);
 		padding-bottom: var(--s3);

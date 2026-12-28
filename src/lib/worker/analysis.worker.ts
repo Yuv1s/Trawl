@@ -80,6 +80,7 @@ import type {
 	ZipEntry,
 	AesSolved
 } from './protocol';
+import { shiftBack } from '$lib/bits';
 import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
 import { solveSet } from '$lib/analysis/rsa-set';
 import { usbTimeline } from '$lib/analysis/usb-timeline';
@@ -1603,7 +1604,8 @@ class Walk {
 			size !== undefined && size > bytes.length
 				? `only ${bytes.length.toLocaleString()} of ${size.toLocaleString()} bytes were read`
 				: null;
-		if (lead.signature) {
+		// A moved file is the whole of one, so what follows its end marker stays.
+		if (lead.signature && lead.source !== 'shifted') {
 			const { magic } = JSON.parse(file_survey(bytes, this.flagTags)) as Survey;
 			const whole = magic.find((hit) => hit.offset === 0 && hit.bounded);
 			// The file ended inside what was read, so whatever was left unread came after it.
@@ -1889,6 +1891,34 @@ function messageLead(name: string, source: 'hidden' | 'code' | 'usb', message: U
 		says: cut(says, SAYS_LENGTH),
 		extract: (limit) => message.subarray(0, limit)
 	};
+}
+
+/** Bytes to look for a signature in once they are moved. A tar header is the longest. */
+const SHIFTED_HEAD = 4096;
+
+/** The format a file nothing names would open with, if all its bits were moved back a few. */
+function shiftedIn(bytes: Uint8Array, survey: Survey): Survey['shifted'] {
+	if (survey.format !== null) return undefined;
+	const head = bytes.subarray(0, SHIFTED_HEAD);
+	for (let bits = 1; bits < 8; bits++) {
+		const label = identify_format(shiftBack(head, bits));
+		if (label) return { bits, label };
+	}
+}
+
+function shiftedLeads(bytes: Uint8Array, { shifted }: Survey): Lead[] {
+	if (!shifted) return [];
+	const { bits, label } = shifted;
+	return [
+		{
+			name: `${label}, moved back ${bits} bit${bits === 1 ? '' : 's'}`,
+			source: 'shifted',
+			signature: true,
+			readable: bytes.length,
+			size: bytes.length - 1,
+			extract: (limit) => shiftBack(bytes.subarray(0, limit + 1), bits)
+		}
+	];
 }
 
 function hiddenLeads(bytes: Uint8Array): Lead[] {
@@ -2198,6 +2228,7 @@ async function readNode(
 	const depth = item.parent.depth + 1;
 
 	const survey = JSON.parse(file_survey(bytes, flagTags)) as Survey;
+	survey.shifted = shiftedIn(bytes, survey);
 	const own = walk.made(item);
 	if (item.mantis && survey.format === null && looksLikeText(bytes)) {
 		const text = walk.charge({
@@ -2312,6 +2343,7 @@ async function readNode(
 			...leadsOf(bytes, pixels.inflated, image, swept),
 			...heldLeads(bytes, pdf, sqlite, pcap),
 			...hiddenLeads(bytes),
+			...shiftedLeads(bytes, survey),
 			...codes
 		]);
 	} finally {
@@ -2650,6 +2682,7 @@ async function analyseRoot(
 		() => JSON.parse(file_survey(bytes, flagTags)) as Survey,
 		NO_SURVEY(bytes.length)
 	);
+	survey.shifted = shiftedIn(bytes, survey);
 	const walked = attempt(
 		'PNG',
 		() => JSON.parse(png_structure(bytes, flagTags)) as Structure,
@@ -2865,6 +2898,7 @@ async function analyseRoot(
 			...leadsOf(bytes, pixels.inflated, held.image, swept, samples),
 			...heldLeads(bytes, pdf, sqlite, pcap),
 			...hiddenLeads(bytes),
+			...shiftedLeads(bytes, survey),
 			...codes
 		]);
 		walk.follow(top, '', bytes, { survey, structure, zip, pdf, sqlite, streams }, true);

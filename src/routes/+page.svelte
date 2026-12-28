@@ -234,6 +234,7 @@
 		const { survey, structure, jpeg } = analysis;
 
 		if (flagsOf(survey, structure).some((f) => f.credible)) return 'flags';
+		if (survey.shifted) return 'magic';
 		if (analysis.aes.length) return 'aes';
 		if (analysis.zip?.entries.some((e) => (e.flags?.length ?? 0) > 0)) return 'archive';
 		// A hive that remembers a device is as specific a finding as a flag in an
@@ -1604,6 +1605,7 @@
 								bytes={view.bytes}
 								{nested}
 								omitted={survey.magicOmitted}
+								shifted={survey.shifted}
 								onanalyse={openBytes}
 							/>
 						{:else if activeTool === 'exif'}

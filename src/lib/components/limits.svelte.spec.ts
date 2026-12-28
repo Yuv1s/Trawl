@@ -293,6 +293,22 @@ describe('a view of more than a person reads', () => {
 		await expect.element(page.getByText(/Another 12 were left out/)).toBeVisible();
 	});
 
+	it('offers a file whose bits were moved along, put right', async () => {
+		let taken: { bytes: Uint8Array; name: string } | null = null;
+		const view = await render(MagicList, {
+			hits: [],
+			size: 3,
+			bytes: Uint8Array.of(0x44, 0xa8, 0x27),
+			shifted: { bits: 1, label: 'PNG image' },
+			onanalyse: (bytes: Uint8Array, name: string) => (taken = { bytes, name })
+		});
+		unmount = view.unmount;
+
+		await expect.element(page.getByText(/sits 1 place late/)).toBeVisible();
+		await page.getByRole('button', { name: 'Analyse here' }).click();
+		expect(taken).toEqual({ bytes: Uint8Array.of(0x89, 0x50), name: 'moved-back.png' });
+	});
+
 	it('draws a capped table of a PDF, with what stands out at the top', async () => {
 		const objects = listOf(4096, pdfObject);
 		objects[4095] = { ...objects[4095], number: 9999, flags: ['flag{in_a_stream}'] };

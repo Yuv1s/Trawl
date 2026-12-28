@@ -129,6 +129,11 @@ export function writeupMarkdown(
 	for (const hit of analysis.survey.magic.filter((item) => item.embedded)) {
 		findings.push(`Embedded ${hit.label}, ${hit.length} bytes at 0x${hit.offset.toString(16)}`);
 	}
+	const { shifted } = analysis.survey;
+	if (shifted)
+		findings.push(
+			`${shifted.label} once every bit is moved back ${shifted.bits} place${shifted.bits === 1 ? '' : 's'}`
+		);
 	if (analysis.survey.jpegTrailing)
 		findings.push(`${analysis.survey.jpegTrailing.length} bytes after JPEG EOI`);
 	sections.push(

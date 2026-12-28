@@ -612,10 +612,12 @@ export function tools(found: Findings): Tool[] {
 			measures: 'Finds files inside this one and lets you save them',
 			scope: 'bytes',
 			group: 'survey',
-			status: embedded.length ? 'hit' : 'clear',
-			value: embedded.length
-				? `${embedded.length.toLocaleString()}${survey.magicOmitted ? '+' : ''} to extract`
-				: 'none'
+			status: embedded.length || survey.shifted ? 'hit' : 'clear',
+			value: survey.shifted
+				? `${survey.shifted.label}, bits moved`
+				: embedded.length
+					? `${embedded.length.toLocaleString()}${survey.magicOmitted ? '+' : ''} to extract`
+					: 'none'
 		},
 		{
 			id: 'gif',

@@ -1227,6 +1227,43 @@ describe('a file built to get in the way', () => {
 			expect(allFindings(response.nested?.roots ?? [])).toContain('CTF{policy_pass}');
 		});
 
+		describe('with every bit moved along', () => {
+			/** The file with `bits` ones put in front of it. */
+			const late = (file: Uint8Array, bits: number) =>
+				Uint8Array.from(
+					{ length: file.length + 1 },
+					(_, i) => ((file[i - 1] ?? 0xff) << (8 - bits)) | ((file[i] ?? 0) >> bits)
+				);
+			const zip = () => zipFile([{ name: 'a.txt', data: ascii(hidden) }]);
+
+			it.each([1, 4, 7])('opens a file whose bits sit %i late', async (bits) => {
+				const response = await analyse(late(zip(), bits));
+				expect(response.survey.format).toBeNull();
+				expect(response.survey.shifted).toEqual({ bits, label: 'ZIP archive' });
+				const node = response.nested?.roots.find((child) => child.source === 'shifted');
+				expect(node).toMatchObject({ format: 'ZIP', status: 'analysed' });
+				expect(allFindings(node ? [node] : [])).toContain(hidden);
+			});
+
+			it('opens one inside an archive', async () => {
+				const response = await analyse(zipFile([{ name: 'odd.bin', data: late(zip(), 3) }]));
+				expect(response.survey.shifted).toBeUndefined();
+				expect(allFindings(response.nested?.roots ?? [])).toContain(hidden);
+			});
+
+			it('keeps what was added after the end of the file inside', async () => {
+				const image = encodePng(WIDTH, HEIGHT, 2, new Uint8Array(WIDTH * HEIGHT * 3).fill(120));
+				const response = await analyse(late(concat(image, ascii(hidden)), 1));
+				expect(allFindings(response.nested?.roots ?? [])).toContain(hidden);
+			});
+
+			it('leaves noise and plain text alone', async () => {
+				for (const file of [noise(5000), ascii('Meet me by the harbour wall at seven. ')]) {
+					expect((await analyse(file)).survey.shifted).toBeUndefined();
+				}
+			});
+		});
+
 		it('breaks RSA with a small exponent in a dropped text file', async () => {
 			const message = BigInt(`0x${hex(ascii(hidden))}`);
 			const text = `n = ${(1n << 2048n) + 1n}\ne = 3\nc = ${message ** 3n}\n`;

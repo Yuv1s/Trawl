@@ -113,6 +113,8 @@ or on your own machine for Remora's scanner.
       written out here the same as every other, with nothing pulled in
 - [x] Windows Group Policy passwords, the `cpassword` in files such as
       `Groups.xml`, decrypted with the key Microsoft published
+- [x] A file whose bits all sit a few places late, which hides its signature,
+      moved back and opened like any other
 
 ### Mantis, the cryptography half
 
