@@ -1019,7 +1019,8 @@ export type NestedArtifact = {
 	name: string;
 	/** Where the child came from inside its parent. `mantis` is what Mantis or an RSA attack
 	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
-	 *  `hidden` is a message in a text's unseen characters; `code` is what a QR code or a
+	 *  `hidden` is a message in a text's unseen characters; `steghide` is a file steghide
+	 *  hid in it; `code` is what a QR code or a
 	 *  barcode in a picture says; `archive` is a file in a tar, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
 	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP direction, what a USB device
@@ -1033,6 +1034,7 @@ export type NestedArtifact = {
 		| 'palette'
 		| 'audio'
 		| 'hidden'
+		| 'steghide'
 		| 'code'
 		| 'archive'
 		| 'pdf'

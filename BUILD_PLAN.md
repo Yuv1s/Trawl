@@ -563,7 +563,7 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
    of a text file, strings next to words like "pass" or "key", and Mantis output. Try the pool on
    every lock: an encrypted ZIP, an AES blob, the Vigenère and XOR key box. This slice builds ZIP
    decryption itself, both ZipCrypto and WinZip AES, since `zip.rs` only flags an entry as
-   encrypted today. steghide joins the pool when slice 5 builds it. Only a lock's own check proves
+   encrypted today. steghide joined the pool in slice 5. Only a lock's own check proves
    a key: the ZIP's CRC or AES verifier, steghide's checksum, or a flag coming out. Readable
    output from a wrong key proves nothing. This widens what the AES probe already does with a key
    it finds in the file. The pool belongs to the whole drop, not to one file, so slice 4 extends it
@@ -921,8 +921,9 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
 5. **Formats and techniques still missing**, in rough order of how often beginner and
    intermediate CTFs use them. Each item is a slice of its own, and the benchmark's misses may
    reorder them. That reordering applies inside this list only; slices 1 to 4 keep their order.
-   - steghide extraction (JPEG, BMP, WAV, AU), with an empty passphrase and then the key pool.
-     This is a large slice: its own PRNG, embedding and cipher, all written out here
+   - done: steghide extraction (JPEG, BMP, WAV, AU), with an empty passphrase and then the key pool.
+     Trawl opens unencrypted files and steghide's default cipher, and names the other ciphers.
+     It doesn't open hidden files over 1 MiB, or look in more than 64 covers in one file.
    - done: QR codes, Code 128, Code 39 and EAN barcodes in PNG, BMP, GIF, JPEG and WebP images, as
      the picture looks and in each bit plane or GIF frame. Still unread: Data Matrix, Aztec, PDF417,
      Micro QR and tilted barcodes. Kanji in a QR code are not decoded; each shows as a mark.

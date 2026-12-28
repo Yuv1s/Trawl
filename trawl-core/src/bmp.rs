@@ -139,7 +139,7 @@ pub fn palette(file: &[u8]) -> Option<Vec<[u8; 3]>> {
 ///
 /// Counted without wrapping. 65536 by 65536 at 32 bits is 2^34 bytes, which is zero
 /// in a 32-bit `usize`, and zero bytes needed passes every check that follows.
-fn pixel_bytes(header: &Header) -> Option<(usize, usize)> {
+pub fn pixel_bytes(header: &Header) -> Option<(usize, usize)> {
     let row_bits = (header.width as u64).checked_mul(header.bits_per_pixel as u64)?;
     let stride = usize::try_from(row_bits.div_ceil(32).checked_mul(4)?).ok()?;
     Some((stride, stride.checked_mul(header.height)?))

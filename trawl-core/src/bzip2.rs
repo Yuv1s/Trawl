@@ -205,6 +205,10 @@ const CRC: [u32; 256] = {
     table
 };
 
+pub fn crc_of(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, &byte| crc << 8 ^ CRC[(crc >> 24) as usize ^ byte as usize])
+}
+
 /// Undoes the Burrows-Wheeler transform and the run-length step before it.
 fn write(block: &mut [u32], start: usize, out: &mut Vec<u8>, limit: usize) -> Result<u32, Stop> {
     if start >= block.len() {

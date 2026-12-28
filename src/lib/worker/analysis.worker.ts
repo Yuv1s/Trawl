@@ -36,6 +36,7 @@ import init, {
 	binary_structure,
 	registry_hive,
 	sqlite_database,
+	steghide_open,
 	sqlite_blob,
 	tar_entries,
 	unpack_stream,
@@ -205,6 +206,10 @@ const CIPHER_LOCKS = 64;
  *  of the clock while there are files waiting. */
 const UNLOCK_EVERY = 16;
 const UNLOCK_TIME = 10_000;
+/** Pictures and sounds steghide could have hidden a file in, each decoded to look. */
+const COVERS = 64;
+const COVER_STARTS = [/^\xff\xd8\xff/, /^BM/, /^RIFF.{4}WAVE/s, /^\.snd/];
+const HIDDEN_BY = ', hidden by steghide';
 /** What locked entries leave of the clock while an enciphered text or file is untried. */
 const CIPHER_TIME = 5_000;
 /** Least room left worth unpacking a locked entry into: `zip_open` wants this much to tell. */
@@ -728,8 +733,14 @@ type NodeItem = {
 	mantis?: { detector: string; reason: string; flags: string[] };
 };
 
-/** What a key made of a lock. */
-type Unlocked = { key: Key | null; how: string; bytes: Uint8Array; damage: string | null };
+/** What a key made of a lock, or why it stays shut under the right one. */
+type Unlocked = {
+	key: Key | null;
+	how: string;
+	bytes: Uint8Array;
+	damage: string | null;
+	refused?: string;
+};
 
 /** Something only a key opens, waiting for one. */
 type Lock = {
@@ -818,6 +829,7 @@ class Walk {
 	readonly opened = new Set<string>();
 	private readonly locks: Lock[] = [];
 	private ciphers = 0;
+	private covers = 0;
 	private entryLocks = 0;
 	private unlockTime = 0;
 	/** Nodes admitted, whether their run ended analysed or in an error. */
@@ -911,7 +923,10 @@ class Walk {
 	private async unlock(entries: boolean, allowed = Infinity): Promise<boolean> {
 		const started = performance.now();
 		let opened = false;
-		for (const lock of this.locks.filter(({ entry }) => !!entry === entries)) {
+		const cover = ({ item }: Lock) => item.source === 'steghide';
+		const locks = this.locks.filter(({ entry }) => !!entry === entries);
+		// A cover is decoded again each time, so enciphered text goes first.
+		for (const lock of [...locks.filter((lock) => !cover(lock)), ...locks.filter(cover)]) {
 			for (;;) {
 				const fresh = entries && this.proven.length > lock.provenTried;
 				if (lock.attempted && !fresh && lock.tried >= this.pool.keys.length) break;
@@ -919,7 +934,7 @@ class Walk {
 				// Counted each time, since what an entry held can be waiting too.
 				const waiting = entries && this.locks.some((other) => !other.entry && !other.attempted);
 				const reserve = waiting ? CIPHER_TIME : 0;
-				if (spent > allowed || performance.now() > this.deadline - reserve || this.late()) {
+				if (this.late() || spent > allowed || performance.now() > this.deadline - reserve) {
 					this.unlockTime = spent;
 					return opened;
 				}
@@ -955,7 +970,7 @@ class Walk {
 				break;
 			}
 			// What opened can hold a key the next ciphertext should see with the rest.
-			if (opened && !entries) break;
+			if (opened && !entries && !cover(lock)) break;
 		}
 		this.unlockTime += performance.now() - started;
 		return opened;
@@ -972,30 +987,35 @@ class Walk {
 					'\u00a0/ '
 				)
 			: '';
-		if (entry && key) {
+		// An archive and steghide both keep a checksum, which proves the key.
+		const proves = item.source !== 'mantis';
+		if (proves && key) {
 			if (!this.proven.includes(key)) this.proven.push(key);
 			key.used = true;
+		}
+		if (entry && key) {
 			entry.openedWith = { key: key.text, origin: key.origin };
 			entry.notOpened = undefined;
 			entry.readError = damage ?? undefined;
 			if (item.parent.depth === 0) this.show(entry, bytes);
-		} else if ((await this.seen.find(bytes)) !== undefined) {
+		} else if (!proves && (await this.seen.find(bytes)) !== undefined) {
 			// Something else read the same thing without a key.
 			return;
 		}
 
-		const written = entry ? [] : scanFlags(item.original!, this.flagTags).flags.map((f) => f.text);
-		const flags = entry ? [] : scanFlags(bytes, this.flagTags).flags.map((f) => f.text);
+		const written = proves ? [] : scanFlags(item.original!, this.flagTags).flags.map((f) => f.text);
+		const flags = proves ? [] : scanFlags(bytes, this.flagTags).flags.map((f) => f.text);
 		const name = entry
 			? `${cut(item.name, 32)}, opened with ${source}`
-			: `${cut(item.name, 32)}: ${how}${key ? ` with ${source}` : ''}`;
+			: `${proves ? '' : `${cut(item.name, 32)}: `}${how}${key ? ` with ${source}` : ''}`;
 		await this.visit({
 			...item,
 			lock: undefined,
 			name: cut(name, NAME_LENGTH),
 			size: bytes.length,
+			refused: found.refused,
 			open: () => ({ bytes, damage }),
-			mantis: entry
+			mantis: proves
 				? undefined
 				: {
 						detector: how,
@@ -1091,6 +1111,54 @@ class Walk {
 					how: string;
 				};
 				return { key: key === null ? null : keys[key], how, bytes: output, damage: null };
+			}
+		});
+	}
+
+	/** A picture or sound that may hold a file steghide put there, tried with no passphrase first. */
+	cover(parent: NestedArtifact, origin: string, bytes: Uint8Array): void {
+		const start = String.fromCharCode(...bytes.subarray(0, 12));
+		if (!COVER_STARTS.some((magic) => magic.test(start))) return;
+		if (parent.depth >= RECURSION_MAX_DEPTH) return;
+		if (this.covers >= COVERS) {
+			this.capped = true;
+			return;
+		}
+		this.covers += 1;
+		this.locks.push({
+			item: {
+				kind: 'node',
+				parent,
+				origin,
+				name: 'steghide',
+				source: 'steghide',
+				offset: 0,
+				size: 0,
+				open: () => null
+			},
+			batch: Infinity,
+			tried: 0,
+			provenTried: 0,
+			attempted: false,
+			open: (keys, first, room) => {
+				const tried = [...(first ? [null] : []), ...keys];
+				const texts = tried.map((key) => key?.text ?? '');
+				const packed = steghide_open(bytes, texts, Math.min(STREAM_LIMIT, room));
+				if (packed.length === 0) return null;
+				const found = unpackOpened(packed) as Opened & {
+					key: number;
+					name: string;
+					shut: string | null;
+				};
+				// The page splits a path on ' / ', so a name can't hold one.
+				const name = cut(found.name, 32).replaceAll(' / ', '\u00a0/ ') || 'a file';
+				return {
+					key: tried[found.key],
+					how: name + HIDDEN_BY,
+					bytes: found.output,
+					damage: damageOf(found),
+					refused: found.shut ?? undefined
+				};
 			}
 		});
 	}
@@ -1589,7 +1657,7 @@ class Walk {
 		const from = parent.name;
 		if (looksLikeText(bytes)) {
 			// What Trawl added to the name can hold a word like "key", which labels nothing.
-			const label = from.split(' with "')[0];
+			const label = from.split(HIDDEN_BY)[0].split(' with "')[0];
 			this.pool.read(new TextDecoder().decode(bytes.subarray(0, PROBE_MAX)), from, label);
 		} else {
 			this.pool.readBinary(bytes.subarray(0, STREAM_LIMIT), from);
@@ -1606,6 +1674,7 @@ class Walk {
 		for (const { stream, number } of pdf?.objects ?? []) {
 			if (stream?.text) this.pool.read(stream.text, `PDF object ${number}`);
 		}
+		this.cover(parent, origin, bytes);
 		if (survey.format === null)
 			this.cipher(parent, origin, looksLikeText(bytes) ? 'text' : 'bytes', bytes);
 

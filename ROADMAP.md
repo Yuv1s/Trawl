@@ -317,9 +317,9 @@ or on your own machine for Remora's scanner.
 
 ### Steganography still open
 
-- [ ] steghide, with no passphrase or one found in the files
+- [x] steghide, with no passphrase or one found in the files
 - [x] QR codes and barcodes in images, also in a single bit plane or GIF frame
-- [ ] MP3, FLAC and OGG, for the spectrogram, Morse and DTMF
+- [x] MP3, FLAC and OGG, for the spectrogram, Morse and DTMF
 - [x] Zero-width characters and whitespace that hide text
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,

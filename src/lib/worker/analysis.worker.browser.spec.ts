@@ -16,6 +16,13 @@ import {
 } from './fixtures';
 import type { AnalysisRequest, AnalysisResponse, NestedArtifact } from './protocol';
 
+const COVER_FOLDER = '../../../trawl-core/src/steghide/';
+const COVERS = import.meta.glob<string>('../../../trawl-core/src/steghide/*.{jpg,bmp,wav,au}', {
+	query: '?url',
+	import: 'default',
+	eager: true
+});
+
 const WIDTH = 8;
 const HEIGHT = 16;
 const HEIGHT_OFFSET = 20;
@@ -2223,6 +2230,72 @@ describe('a file built to get in the way', () => {
 		it('leaves a ZIP shut when no file has its password, and says where it looked', async () => {
 			const results = await set({ 'a.zip': await lockedZip('nowhere'), 'b.txt': note });
 			expect(results['a.zip'].zip!.entries[0].notOpened).toMatch(/in these files/);
+		});
+
+		describe('with a file steghide hid', () => {
+			const cover = async (name: string) =>
+				new Uint8Array(await (await fetch(COVERS[`${COVER_FOLDER}${name}`])).arrayBuffer());
+			const hidden = (response: { nested?: { roots: NestedArtifact[] } | null }) =>
+				everyNode(response.nested?.roots ?? []).filter(({ source }) => source === 'steghide');
+			const FLAG = 'picoCTF{st3gh1de_reads_this_one}';
+
+			it('opens it with no passphrase', async () => {
+				const response = await analyse(await cover('plain-cgray.jpg'), 'picoCTF');
+				expect(hidden(response).map(({ name }) => name)).toEqual([
+					'secret.txt, hidden by steghide'
+				]);
+				expect(allFindings(response.nested!.roots)).toContain(FLAG);
+			});
+
+			it.each(['pass-c420.jpg', 'pass-c8.bmp', 'pass-w8m.wav', 'raw-mu.au'])(
+				'opens %s with a password beside it, and one in another file',
+				async (name) => {
+					const data = await cover(name);
+					const beside = await analyse(
+						zipFile([
+							{ name, data },
+							{ name: 'n.txt', data: note }
+						])
+					);
+					expect(hidden(beside).map((node) => node.name)).toEqual([
+						'secret.txt, hidden by steghide with "hunter2" from n.txt'
+					]);
+					const apart = await set({ [name]: data, 'n.txt': note });
+					expect(hidden(apart[name]).map((node) => node.name)).toEqual([
+						'secret.txt, hidden by steghide with "hunter2" from n.txt'
+					]);
+				}
+			);
+
+			it('names a cipher it does not open', async () => {
+				const results = await set({ 'a.bmp': await cover('blowfish.bmp'), 'n.txt': note });
+				const [node, ...rest] = hidden(results['a.bmp']);
+				expect(rest).toEqual([]);
+				expect(node.status).toBe('skipped');
+				expect(node.reason).toMatch(/encrypted with Blowfish in CBC mode/);
+			});
+
+			it('tries every picture with the password one of them was opened by', async () => {
+				const data = await cover('pass-c8.bmp');
+				const files = ['pass-c420.jpg', 'pass-w8m.wav', 'pass-c8.bmp'];
+				const parts = await Promise.all(
+					files.map(async (name) => ({ name, data: await cover(name) }))
+				);
+				const response = await analyse(
+					zipFile([...parts, { name: 'copy.bmp', data }, { name: 'n.txt', data: note }])
+				);
+				expect(hidden(response).map(({ status }) => status)).toEqual([
+					'analysed',
+					'skipped',
+					'skipped'
+				]);
+				expect(hidden(response)[1].reason).toMatch(/duplicate of/);
+			});
+
+			it('says nothing of a picture that holds none', async () => {
+				const results = await set({ 'a.jpg': await cover('pass-c420.jpg'), 'n.txt': ascii('no') });
+				expect(hidden(results['a.jpg'])).toEqual([]);
+			});
 		});
 
 		it('answers about a file handed back to it, and not about the last one read', async () => {

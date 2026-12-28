@@ -50,6 +50,9 @@ their compressed numbers read directly, because that is where JPEG payloads live
 Images with a palette get the choices between duplicate colours read back. Animated
 GIFs are read frame by frame, along with the difference between each pair of frames.
 QR codes and barcodes are read too, even one drawn only in a single bit layer or frame.
+Trawl takes out a file of up to 1 MiB that steghide hid in a JPEG, BMP, WAV or AU, if it has no
+passphrase or the passphrase is written in one of the files you dropped. It opens steghide's
+default encryption and unencrypted files, and only names any other cipher.
 
 Some files hide things in their structure, so Trawl reads these formats the way
 their own software does and then looks at what that software skips:
@@ -195,7 +198,8 @@ cd trawl-scan && cargo test           # the web scanner
 ```
 
 Test files are built from scratch by `fixtures/generate.mjs`, so you can reproduce
-every result the tests claim. A labelled [sample library](static/samples/README.md)
+every result the tests claim. The exceptions are the eight in `trawl-core/src/steghide`,
+which steghide 0.5.1 made. A labelled [sample library](static/samples/README.md)
 covers the common tools, with clean PNG, JPEG and WAV controls beside the planted
 samples.
 

@@ -31,6 +31,7 @@ pub mod regf;
 pub mod registry;
 pub mod spectrogram;
 pub mod sqlite;
+pub mod steghide;
 pub mod survey;
 pub mod tar;
 pub mod wav;
@@ -470,6 +471,35 @@ pub fn zip_open(
         .and_then(|lock| zip_lock::open(data, lock, deflated, crc, password, limit))
         .map(inflate::packed)
         .unwrap_or_default()
+}
+
+/// What steghide hid in a JPEG, BMP, WAV or AU file under the first of these passphrases
+/// that fits, or empty.
+///
+/// Packed like [`inflate_stream`], with JSON that also says which passphrase, by position,
+/// the hidden file's name, and in `shut` why Trawl can't open it, or null.
+#[wasm_bindgen]
+pub fn steghide_open(file: &[u8], passphrases: Vec<String>, limit: usize) -> Vec<u8> {
+    let Some(opened) = steghide::open(file, &passphrases, limit) else {
+        return Vec::new();
+    };
+    let mut meta = String::from("{");
+    json::push_number(&mut meta, "key", opened.key);
+    meta.push(',');
+    json::push_field(&mut meta, "name", &opened.name);
+    meta.push_str(",\"error\":null,\"trailing\":0,");
+    let (found, shut) = match opened.content {
+        Ok(found) => (found, None),
+        Err(shut) => (inflate::Inflated::default(), Some(shut)),
+    };
+    json::push_bool(&mut meta, "capped", found.capped);
+    meta.push(',');
+    match shut {
+        Some(shut) => json::push_field(&mut meta, "shut", &shut),
+        None => meta.push_str("\"shut\":null"),
+    }
+    meta.push('}');
+    inflate::pack(&meta, found.output)
 }
 
 /// What enciphered text or an unrecognised file says under the key that reads best, or empty.
