@@ -111,6 +111,8 @@ or on your own machine for Remora's scanner.
       key sizes and shown only when the result reads as text. A wrong key turns
       AES into noise, so a file with no key in it stays silent. The cipher is
       written out here the same as every other, with nothing pulled in
+- [x] Windows Group Policy passwords, the `cpassword` in files such as
+      `Groups.xml`, decrypted with the key Microsoft published
 
 ### Mantis, the cryptography half
 

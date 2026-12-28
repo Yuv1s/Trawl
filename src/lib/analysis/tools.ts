@@ -673,7 +673,7 @@ export function tools(found: Findings): Tool[] {
 		{
 			id: 'aes',
 			name: 'AES decrypt',
-			measures: 'Finds a key and payload in the file and runs AES-CBC',
+			measures: 'Runs AES-CBC on a key and payload in the file, and opens Group Policy passwords',
 			scope: 'bytes',
 			group: 'cuttlefish',
 			status: aes.length ? 'hit' : 'clear',

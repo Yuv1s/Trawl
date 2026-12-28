@@ -1194,7 +1194,7 @@ export type AnalysisResponse =
 			sqlite: SqliteDatabase | null;
 			/** Null when the file is neither a pcap nor a pcapng capture. */
 			pcap: PcapCapture | null;
-			/** AES-CBC decryptions the file's own key and payload produced. Empty for most files. */
+			/** AES-CBC decryptions, by the file's own key or the published Group Policy one. */
 			aes: AesSolved[];
 			sweep: Sweep | null;
 			wall: PlaneWall | null;

@@ -1563,9 +1563,10 @@
 							{#if aes.length === 0}
 								<p class="clear">
 									Nothing here forms a key, an IV and a payload that decrypt to readable text. AES
-									needs all three, and a wrong key produces noise, so a file without its own key
-									shows nothing here. When a file does carry one, the key and IV are usually hex in
-									the metadata, with the payload in base64 nearby.
+									needs all three, and a wrong key produces noise. Apart from Windows Group Policy
+									passwords, whose key Microsoft published, a file without its own key shows nothing
+									here. When a file does carry one, the key and IV are usually hex in the metadata,
+									with the payload in base64 nearby.
 								</p>
 							{:else}
 								<ul class="findings">
@@ -1591,7 +1592,9 @@
 								</ul>
 								<p class="scale-note">
 									A wrong key makes AES output random bytes, so Trawl only shows a decryption that
-									reads as text. That lets this tool run on every file without reporting noise.
+									reads as text. That lets this tool run on every file without reporting noise. A
+									key that starts 4e9906e8 is the one Microsoft published for Group Policy
+									passwords.
 								</p>
 							{/if}
 						{:else if activeTool === 'magic'}

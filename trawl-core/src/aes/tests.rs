@@ -199,6 +199,64 @@ fn probe_folds_the_wrong_iv_near_miss_into_the_clean_reading() {
     assert_eq!(solved[0].flags, vec!["CTF{aes_key_carried_in_plain_sight}"]);
 }
 
+/// A Group Policy password as Windows writes it: UTF-16, with the base64 padding left off.
+fn policy_password(plain: &str) -> String {
+    let units: Vec<u8> = plain.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let sealed = base64(&encrypt_cbc(&POLICY_KEY, &[0; 16], &units));
+    String::from_utf8(sealed).unwrap().trim_end_matches('=').to_owned()
+}
+
+#[test]
+fn probe_opens_a_group_policy_password() {
+    // Encrypted by OpenSSL, so this does not rest on the encryptor above.
+    let file = br#"<Groups><User name="Backup"><Properties action="U" cpassword="2K4H8Pw4Ha7/jPhfeFaXMtCyYI5DUW8T/XTX36Mrfcr+ys8E+wmr2Gs5+9EVtJ3L" userName="Backup"/></User></Groups>"#;
+    let solved = probe(file);
+    assert_eq!(solved.len(), 1);
+    assert_eq!(solved[0].text, "CTF{policy_pass}");
+    assert_eq!(solved[0].flags, vec!["CTF{policy_pass}"]);
+}
+
+#[test]
+fn probe_opens_each_group_policy_password_once() {
+    let first = policy_password("Harbour-7");
+    let second = policy_password("Z\u{fc}rich");
+    let file = format!(
+        "<a cpassword=\"{first}\"/><b cpassword='{second}'/><c cpassword=\"{first}\"/><d cpassword=\"\"/>"
+    );
+    let texts: Vec<String> = probe(file.as_bytes()).into_iter().map(|s| s.text).collect();
+    assert_eq!(texts, ["Harbour-7", "Z\u{fc}rich"]);
+}
+
+#[test]
+fn a_broken_group_policy_password_is_passed_over() {
+    let good = policy_password("Harbour-7");
+    for broken in [
+        "cpassword=".to_owned(),
+        "cpassword=\"".to_owned(),
+        format!("cpassword=\"{good}"),
+        format!("cpassword={good}"),
+        format!("cpassword=\"{}\"", &good[1..]),
+        "cpassword=\"not base64 at all\"".to_owned(),
+        format!("cpassword=\"{}\"", "A".repeat(64)),
+        format!("cpassword=\"{}\"", policy_password("\u{7}\u{1}")),
+    ] {
+        assert!(probe(broken.as_bytes()).is_empty(), "{broken}");
+        let file = format!("{broken} <a cpassword=\"{good}\"/>");
+        let texts: Vec<String> = probe(file.as_bytes()).into_iter().map(|s| s.text).collect();
+        assert_eq!(texts, ["Harbour-7"], "{file}");
+    }
+}
+
+#[test]
+fn a_file_of_nothing_but_group_policy_passwords_stops() {
+    let one = format!("cpassword=\"{}\" ", policy_password("Harbour-7"));
+    let last = format!("cpassword=\"{}\"", policy_password("Last"));
+    let within = one.repeat(MAX_POLICY - 1) + &last;
+    assert_eq!(probe(within.as_bytes()).len(), 2);
+    let past = one.repeat(MAX_POLICY) + &last;
+    assert_eq!(probe(past.as_bytes()).len(), 1);
+}
+
 #[test]
 fn probe_is_quiet_on_a_file_that_holds_no_key() {
     // Text and numbers, but nothing that forms a key, an IV and a payload that

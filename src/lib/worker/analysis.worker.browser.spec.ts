@@ -1220,6 +1220,13 @@ describe('a file built to get in the way', () => {
 			expect(response.notes).toEqual([]);
 		});
 
+		it('decrypts a Group Policy password in a file inside an archive', async () => {
+			const xml =
+				'<Groups><User><Properties cpassword="2K4H8Pw4Ha7/jPhfeFaXMtCyYI5DUW8T/XTX36Mrfcr+ys8E+wmr2Gs5+9EVtJ3L"/></User></Groups>';
+			const response = await analyse(zipFile([await packed('Groups.xml', ascii(xml))]));
+			expect(allFindings(response.nested?.roots ?? [])).toContain('CTF{policy_pass}');
+		});
+
 		it('breaks RSA with a small exponent in a dropped text file', async () => {
 			const message = BigInt(`0x${hex(ascii(hidden))}`);
 			const text = `n = ${(1n << 2048n) + 1n}\ne = 3\nc = ${message ** 3n}\n`;

@@ -392,6 +392,63 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The one key every Group Policy password is encrypted with, which Microsoft
+/// published in MS-GPPREF 2.2.1.1.4.
+const POLICY_KEY: [u8; 32] = [
+    0x4e, 0x99, 0x06, 0xe8, 0xfc, 0xb6, 0x6c, 0xc9, 0xfa, 0xf4, 0x93, 0x10, 0x62, 0x0f, 0xfe, 0xe8,
+    0xf4, 0x96, 0xe8, 0x06, 0xcc, 0x05, 0x79, 0x90, 0x20, 0x9b, 0x09, 0xa4, 0x33, 0xb6, 0x6c, 0x1b,
+];
+
+/// Most Group Policy passwords to read, far past what one file of them holds, so a
+/// file made of nothing else still returns.
+const MAX_POLICY: usize = 1024;
+
+/// The passwords in a Group Policy Preferences file, held as `cpassword="..."`.
+fn policy_passwords(file: &[u8], tags: &[String]) -> Vec<Solved> {
+    const NAME: &[u8] = b"cpassword=";
+    let iv = [0u8; 16];
+    let mut out: Vec<Solved> = Vec::new();
+    let mut from = 0;
+
+    for _ in 0..MAX_POLICY {
+        let Some(at) = bytes::find(file, from, NAME) else {
+            break;
+        };
+        from = at + NAME.len();
+        let rest = &file[from..file.len().min(from + CIPHERTEXT_CAP)];
+        let Some((quote @ (b'"' | b'\''), rest)) = rest.split_first() else {
+            continue;
+        };
+        let text = rest
+            .iter()
+            .position(|byte| byte == quote)
+            .and_then(|end| from_base64(&rest[..end], B64))
+            .and_then(|sealed| cbc_decrypt(&POLICY_KEY, &iv, &sealed))
+            .and_then(|raw| {
+                let (pairs, odd) = pkcs7_strip(&raw)?.as_chunks::<2>();
+                let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+                String::from_utf16(&units).ok().filter(|_| odd.is_empty())
+            })
+            .filter(|text| !text.is_empty() && !text.contains(char::is_control));
+        if let Some(text) = text
+            && out.len() < MAX_SOLVED
+            && out.iter().all(|seen| seen.text != text)
+        {
+            out.push(Solved {
+                key_hex: to_hex(&POLICY_KEY),
+                iv_hex: to_hex(&iv),
+                bits: 256,
+                flags: bytes::flag_candidates_naming(text.as_bytes(), tags)
+                    .into_iter()
+                    .map(|found| found.text)
+                    .collect(),
+                text,
+            });
+        }
+    }
+    out
+}
+
 /// Tries the keys, IVs and ciphertexts a file carries against each other, and
 /// returns the combinations that decrypted to something readable.
 pub fn probe(file: &[u8]) -> Vec<Solved> {
@@ -499,6 +556,8 @@ pub fn probe_naming(file: &[u8], tags: &[String]) -> Vec<Solved> {
             }
         }
     }
+
+    solved.extend(policy_passwords(file, tags));
 
     // A decryption that yielded a flag is the answer; float those up.
     solved.sort_by_key(|item| std::cmp::Reverse(item.flags.len()));
