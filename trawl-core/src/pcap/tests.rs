@@ -204,6 +204,60 @@ fn orders_segments_that_arrive_out_of_order() {
     assert_eq!(stream.flags, vec!["flag{seq_orders_hold}"]);
 }
 
+/// The same frame with the bit RFC 3514 gave to malicious packets.
+fn evil(mut frame: Vec<u8>) -> Vec<u8> {
+    frame[14 + 6] |= 0x80;
+    frame
+}
+
+#[test]
+fn joins_a_flag_sent_a_byte_at_a_time_over_udp() {
+    let flag = b"flag{one_byte_each}";
+    let frames: Vec<_> = flag.iter().map(|b| udp_frame(CLI, SRV, 4000, 5000, &[*b])).collect();
+    let file = pcap_file(1, &frames);
+    let cap = read(&file, &[]).unwrap();
+    assert_eq!(cap.stream_count, 1);
+    assert_eq!(cap.streams[0].src, "UDP 10.0.0.9:4000");
+    assert_eq!(cap.streams[0].flags, ["flag{one_byte_each}"]);
+    assert_eq!(stream(&file, "UDP 10.0.0.9:4000", "10.0.0.1:5000", 100), flag);
+}
+
+#[test]
+fn keeps_packets_with_the_evil_bit_apart() {
+    let mut frames = Vec::new();
+    for (i, b) in b"flag{only_the_good}".iter().enumerate() {
+        frames.push(evil(udp_frame(CLI, SRV, 4000, 5000, b"flag{decoy}"[i % 11..][..1].as_ref())));
+        frames.push(udp_frame(CLI, SRV, 4000, 5000, &[*b]));
+    }
+    let file = pcap_file(1, &frames);
+    let cap = read(&file, &[]).unwrap();
+    let of = |src: &str| cap.streams.iter().find(|s| s.src == src).unwrap();
+    assert_eq!(of("UDP 10.0.0.9:4000").flags, ["flag{only_the_good}"]);
+    let marked = "UDP 10.0.0.9:4000 with the evil bit";
+    assert_eq!(of(marked).flags, ["flag{decoy}"]);
+    assert!(stream(&file, marked, "10.0.0.1:5000", 100).starts_with(b"flag{decoy}"));
+}
+
+#[test]
+fn udp_and_tcp_between_the_same_ends_stay_apart_with_tcp_first() {
+    let big = udp_frame(CLI, SRV, 4000, 5000, &[b'u'; 900]);
+    let file = pcap_file(1, &[big, tcp_frame(CLI, SRV, 4000, 5000, 1, b"over tcp")]);
+    let cap = read(&file, &[]).unwrap();
+    let texts: Vec<_> = cap.streams.iter().map(|s| (s.src.as_str(), s.bytes)).collect();
+    assert_eq!(texts, [("10.0.0.9:4000", 8), ("UDP 10.0.0.9:4000", 900)]);
+    assert_eq!(stream(&file, "10.0.0.9:4000", "10.0.0.1:5000", 100), b"over tcp");
+}
+
+#[test]
+fn a_later_fragment_is_not_read_as_having_ports() {
+    let mut rest = udp_frame(CLI, SRV, 4000, 5000, b"the rest of a packet");
+    rest[14 + 7] = 185;
+    let cap = read(&pcap_file(1, &[rest]), &[]).unwrap();
+    assert_eq!(cap.stream_count, 0);
+    assert_eq!(cap.protocols[0].name, "UDP");
+    assert_eq!(cap.conversations[0].a, "10.0.0.1");
+}
+
 #[test]
 fn reads_dns_query_names() {
     let file = pcap_file(

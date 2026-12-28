@@ -84,7 +84,7 @@ import { shiftBack } from '$lib/bits';
 import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
 import { solveSet } from '$lib/analysis/rsa-set';
 import { usbTimeline } from '$lib/analysis/usb-timeline';
-import { isJpegError, isUsbStream, isWavError } from './protocol';
+import { isJpegError, isUdpStream, isUsbStream, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
 import { PAIR_PIXELS } from './combine';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
@@ -763,6 +763,8 @@ type Lead = {
 	name: string;
 	source: NestedArtifact['source'];
 	signature: boolean;
+	/** Followed only once every other lead has had its turn, unless it has a signature. */
+	last?: boolean;
 	readable: number;
 	/** The whole file's length, for one a reader held: it gets a stream's room, not a sweep's. */
 	size?: number;
@@ -1549,7 +1551,10 @@ class Walk {
 			return [];
 		}
 		const ranked = [...leads].sort(
-			(a, b) => Number(b.signature) - Number(a.signature) || b.readable - a.readable
+			(a, b) =>
+				Number(b.signature) - Number(a.signature) ||
+				Number(a.last ?? false) - Number(b.last ?? false) ||
+				b.readable - a.readable
 		);
 		const siblings = new SeenBytes<string>();
 		const kept: Stream[] = (this.loose = []);
@@ -2017,7 +2022,7 @@ const KEY_NAMES =
 	/\[(?:(?:Ctrl|Alt|Win)\+[^\n]+?|Esc|Backspace|Caps Lock|F\d+|Print Screen|Insert|Home|Page Up|Page Down|Delete|End|Right|Left|Down|Up|key \d+)\]/g;
 
 /** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
- *  TCP directions, what USB devices sent, and blobs. Each is read again from the file when its turn comes. */
+ *  TCP and UDP directions, what USB devices sent, and blobs. Each is read again from the file when its turn comes. */
 function heldLeads(
 	bytes: Uint8Array,
 	pdf: PdfStructure | null,
@@ -2053,9 +2058,11 @@ function heldLeads(
 		const usb = isUsbStream(stream);
 		if (printable >= 0.85 && embeddedFile === null) continue;
 		leads.push({
-			name: `${usb ? '' : 'TCP '}${src} to ${dst}`,
+			name: `${usb || isUdpStream(stream) ? '' : 'TCP '}${src} to ${dst}`,
 			source: usb ? 'usb' : 'tcp',
 			signature: embeddedFile !== null,
+			// A call or a video is UDP too, and would leave no room for the rest.
+			last: isUdpStream(stream),
 			readable: carried ?? shown,
 			size: carried ?? shown,
 			extract: (limit) => pcap_stream(bytes, src, dst, limit)
@@ -2498,7 +2505,11 @@ async function readNode(
 		for (const text of stream.flags) {
 			findings.push({
 				text,
-				detector: isUsbStream(stream) ? 'USB transfers' : 'TCP stream',
+				detector: isUsbStream(stream)
+					? 'USB transfers'
+					: isUdpStream(stream)
+						? 'UDP packets'
+						: 'TCP stream',
 				origin,
 				reason: `${stream.src} to ${stream.dst}`
 			});

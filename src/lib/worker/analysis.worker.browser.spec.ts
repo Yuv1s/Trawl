@@ -1529,6 +1529,26 @@ describe('a file built to get in the way', () => {
 			}
 		);
 
+		it('follows what TCP carried before bigger UDP flows', async () => {
+			const udp = Array.from({ length: 17 }, (_, flow) => {
+				const payload = noise(900, flow + 2);
+				const ip = 28 + payload.length;
+				return concat(
+					littleEndian([4, 0], [4, 0], [4, 14 + ip], [4, 14 + ip]),
+					new Uint8Array(12),
+					Uint8Array.of(0x08, 0x00, 0x45, 0, ip >> 8, ip & 0xff, 0, 0, 0, 0, 64, 17, 0, 0),
+					Uint8Array.of(10, 0, 0, 1, 10, 0, 0, 2),
+					Uint8Array.of(0x20, flow, 0x30, 0, (ip - 20) >> 8, (ip - 20) & 0xff, 0, 0),
+					payload
+				);
+			});
+			const { nested } = await analyse(concat(captureOf([1, noise(200)]), ...udp));
+			const refused = nested?.roots.filter((root) => root.reason?.startsWith('past the 16'));
+			expect(refused).toHaveLength(2);
+			expect(refused?.every((root) => root.name.startsWith('UDP '))).toBe(true);
+			expect(nested?.roots[0].name).toBe('TCP 10.0.0.1:4444 to 10.0.0.2:80');
+		});
+
 		it('opens the ZIP a TCP connection carried, its segments out of order', async () => {
 			const archive = zipFile([await packed('flag.txt', ascii(hidden))]);
 			// Inside the entry's data, so the capture as it sits holds no entry whole.

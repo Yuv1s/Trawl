@@ -265,7 +265,10 @@
 			A flag in the accent colour came from a reassembled stream. TCP splits a stream into segments,
 			and in the file each segment's payload is followed by the headers of the next packet, so those
 			headers interrupt any flag that crosses the boundary. Trawl follows the sequence numbers and
-			puts the payloads back in order, which makes the flag readable again.
+			puts the payloads back in order, which makes the flag readable again. UDP has no sequence
+			numbers, so what one address and port sent another is joined in the order the capture holds
+			it. UDP packets with the evil bit set, an IPv4 flag that real traffic leaves alone, are listed
+			on their own, and DNS is listed under its questions instead.
 		{/if}
 	</p>
 </div>

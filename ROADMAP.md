@@ -94,6 +94,8 @@ or on your own machine for Remora's scanner.
       Following the sequence numbers and laying the payloads back in order is the
       only way it reads again, and the same reassembly finds a whole file carried
       over a connection, its signature sitting mid-packet
+- [x] What each UDP sender sent to each receiver, joined in capture order, with
+      packets that carry the evil bit of RFC 3514 kept apart
 
 ### Cuttlefish, the steganography half
 

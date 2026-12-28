@@ -20,6 +20,7 @@
 //! the payload, and the connections are put back together.
 
 use crate::bytes;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod usb;
@@ -28,6 +29,8 @@ mod usb;
 /// browser to hold all of it. The true counts are reported alongside the capped
 /// lists.
 const MAX_PACKETS: usize = 500_000;
+/// What the name of a UDP sender starts with.
+const UDP: &str = "UDP ";
 const MAX_STREAMS: usize = 48;
 const MAX_STREAM_BYTES: usize = 256 * 1024;
 /// Bytes laid out for showing a stream, across every stream. A two-packet connection can
@@ -69,7 +72,7 @@ pub struct Conversation {
 }
 
 /// One direction of a TCP connection, reassembled from its segments, or everything one USB
-/// endpoint sent.
+/// endpoint sent, or everything one UDP sender sent to one receiver.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stream {
     pub src: String,
@@ -402,6 +405,8 @@ struct Decoded {
     payload_len: usize,
     /// Present only for TCP: the sequence number of the first payload byte.
     seq: Option<u32>,
+    /// The IPv4 flag RFC 3514 jokingly gave to malicious packets, which nothing real sets.
+    evil: bool,
 }
 
 fn ipv4(bytes: &[u8], at: usize) -> String {
@@ -535,17 +540,24 @@ fn decode(file: &[u8], frame: &Frame) -> Option<Decoded> {
             payload_at: 0,
             payload_len: 0,
             seq: None,
+            evil: false,
         }),
         0x0800 => {
             let ihl = (bytes.get(l3)? & 0x0f) as usize * 4;
             if ihl < 20 {
                 return None;
             }
+            let flags = be16(bytes, l3 + 6)?;
             let proto = *bytes.get(l3 + 9)?;
             let src = ipv4(bytes, l3 + 12);
             let dst = ipv4(bytes, l3 + 16);
-            let (t, sp, dp, pay, seq) = transport(bytes, proto, l3 + ihl);
-            let end = packet_end(bytes.len(), l3, be16(bytes, l3 + 2));
+            let (t, mut sp, mut dp, pay, seq) = transport(bytes, proto, l3 + ihl);
+            let mut end = packet_end(bytes.len(), l3, be16(bytes, l3 + 2));
+            // Only the first fragment of a packet has a transport header to read.
+            // shortcut: later fragments are counted but not joined, until a capture needs it.
+            if flags & 0x1fff != 0 {
+                (sp, dp, end) = (0, 0, 0);
+            }
             Some(Decoded {
                 src_ip: src,
                 dst_ip: dst,
@@ -555,6 +567,7 @@ fn decode(file: &[u8], frame: &Frame) -> Option<Decoded> {
                 payload_at: frame.offset + pay,
                 payload_len: end.saturating_sub(pay),
                 seq,
+                evil: flags & 0x8000 != 0,
             })
         }
         0x86dd => {
@@ -573,6 +586,7 @@ fn decode(file: &[u8], frame: &Frame) -> Option<Decoded> {
                 payload_at: frame.offset + pay,
                 payload_len: end.saturating_sub(pay),
                 seq,
+                evil: false,
             })
         }
         _ => None,
@@ -631,7 +645,7 @@ fn endpoint(ip: &str, port: u16) -> String {
     }
 }
 
-/// One directional TCP flow's segments, before reassembly.
+/// One directional flow's segments, before reassembly.
 #[derive(Default)]
 struct Segments {
     parts: Vec<(u32, usize, usize)>,
@@ -656,6 +670,18 @@ fn usb_ends(packet: &usb::Packet) -> (String, String) {
     } else {
         (host, device)
     }
+}
+
+/// The two ends of a UDP flow, the sender first. Named so that a TCP connection between the
+/// same two is never taken for it, and so packets with the evil bit are a flow of their own.
+/// DNS has a table to itself.
+fn udp_ends(d: &Decoded) -> Option<(String, String)> {
+    if d.transport != "UDP" || app_name(d.src_port, d.dst_port) == Some("DNS") {
+        return None;
+    }
+    let evil = if d.evil { " with the evil bit" } else { "" };
+    let src = format!("{UDP}{}{evil}", endpoint(&d.src_ip, d.src_port));
+    Some((src, endpoint(&d.dst_ip, d.dst_port)))
 }
 
 /// Renders reassembled bytes to a short printable preview, control characters
@@ -1002,7 +1028,7 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
 
     let mut protocols: HashMap<String, (usize, usize)> = HashMap::new();
     let mut conversations: HashMap<(String, String, &'static str), (usize, usize)> = HashMap::new();
-    let mut tcp: HashMap<(String, u16, String, u16), Segments> = HashMap::new();
+    let mut flows: HashMap<(String, u16, String, u16), Segments> = HashMap::new();
     let mut dns = Vec::new();
 
     // Timestamps that are all zero (a Simple Packet Block capture) say nothing.
@@ -1027,7 +1053,7 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
                 if packet.kind == "interrupt" && packet.to_host {
                     reporting.insert(packet.device);
                 }
-                let segments = tcp.entry((src, 0, dst, 0)).or_default();
+                let segments = flows.entry((src, 0, dst, 0)).or_default();
                 segments.append(packet.at, packet.len);
             }
             continue;
@@ -1063,10 +1089,17 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
             && let Some(seq) = d.seq
         {
             let key = (d.src_ip.clone(), d.src_port, d.dst_ip.clone(), d.dst_port);
-            tcp.entry(key)
+            flows.entry(key)
                 .or_default()
                 .parts
                 .push((seq, d.payload_at, d.payload_len));
+        }
+
+        if d.payload_len > 0
+            && let Some((src, dst)) = udp_ends(&d)
+        {
+            let segments = flows.entry((src, 0, dst, 0)).or_default();
+            segments.append(d.payload_at, d.payload_len);
         }
 
         if name == "DNS"
@@ -1087,7 +1120,7 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
         // Still searched as a stream below: other devices can send what looks like a mouse's
         // reports.
         let key = (device, 0, "host".to_string(), 0);
-        let reports = reports(data, &tcp[&key]);
+        let reports = reports(data, &flows[&key]);
         if let Some(text) = usb::typed(&key.0, &reports, &mut keys_left) {
             typed.push(text);
         } else if usb::mouse(&reports).is_some() {
@@ -1096,18 +1129,19 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
     }
 
     // Every directional flow here carried payload, whether or not it gets read.
-    let stream_count = tcp.len();
+    let stream_count = flows.len();
 
-    // Biggest first, so the budget goes on the streams with the most in them, and in
-    // a fixed order, so the same file reads the same way twice.
-    let mut flows: Vec<_> = tcp
+    // UDP last, since a call or a video can be most of a capture. Then biggest first, so
+    // the budget goes on the streams with the most in them, and in a fixed order, so the
+    // same file reads the same way twice.
+    let mut flows: Vec<_> = flows
         .into_iter()
         .map(|(key, segments)| {
             let carried: usize = segments.parts.iter().map(|&(_, _, len)| len).sum();
-            (carried, key, segments)
+            ((key.0.starts_with(UDP), Reverse(carried)), key, segments)
         })
         .collect();
-    flows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    flows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
 
     let mut budget = MAX_REASSEMBLED;
     let mut flags_left = bytes::MAX_FLAGS;
@@ -1141,9 +1175,9 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
         });
     }
 
-    // A stream carrying a flag or a whole file leads; then the largest.
+    // A stream carrying a flag or a whole file leads; then the largest, UDP after the rest.
     let finding = |s: &Stream| !s.flags.is_empty() || s.embedded_file.is_some();
-    streams.sort_by_key(|s| std::cmp::Reverse((finding(s), s.bytes)));
+    streams.sort_by_key(|s| Reverse((finding(s), !s.src.starts_with(UDP), s.bytes)));
 
     let findings = streams.iter().take_while(|s| finding(s)).count();
     streams.truncate(findings.clamp(MAX_STREAMS, MAX_FINDING_STREAMS));
@@ -1173,7 +1207,7 @@ pub fn read(data: &[u8], tags: &[String]) -> Option<Capture> {
             bytes,
         })
         .collect();
-    conversations.sort_by_key(|x| std::cmp::Reverse(x.bytes));
+    conversations.sort_by_key(|x| Reverse(x.bytes));
     conversations.truncate(MAX_CONVERSATIONS);
 
     Some(Capture {
@@ -1210,13 +1244,18 @@ fn segments_between(data: &[u8], src: &str, dst: &str) -> Segments {
                 segments.append(packet.at, packet.len);
             }
         } else if let Some(d) = decode(data, frame)
-            && d.transport == "TCP"
             && d.payload_len > 0
-            && let Some(seq) = d.seq
-            && endpoint(&d.src_ip, d.src_port) == src
-            && endpoint(&d.dst_ip, d.dst_port) == dst
         {
-            segments.parts.push((seq, d.payload_at, d.payload_len));
+            if let Some((from, to)) = udp_ends(&d) {
+                if from == src && to == dst {
+                    segments.append(d.payload_at, d.payload_len);
+                }
+            } else if let Some(seq) = d.seq
+                && endpoint(&d.src_ip, d.src_port) == src
+                && endpoint(&d.dst_ip, d.dst_port) == dst
+            {
+                segments.parts.push((seq, d.payload_at, d.payload_len));
+            }
         }
     }
     segments
@@ -1234,7 +1273,7 @@ pub fn drawing(data: &[u8], mouse: &str) -> Vec<u8> {
     usb::mouse(&reports(data, &segments)).map_or_else(Vec::new, |moves| usb::drawing(&moves))
 }
 
-/// One direction of a TCP connection laid out as [`read`] lays it out, up to `limit` bytes,
+/// One stream laid out as [`read`] lays it out, up to `limit` bytes,
 /// where `read` shows a window of it. Named by the endpoints `read` gave it.
 pub fn stream(data: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
     let segments = segments_between(data, src, dst);

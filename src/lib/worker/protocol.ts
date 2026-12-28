@@ -456,7 +456,7 @@ export type PcapConversation = {
 };
 
 /** One direction of a TCP connection, put back together from its segments, or everything one
- *  USB endpoint sent. */
+ *  USB endpoint sent, or everything one UDP sender sent to one receiver. */
 export type PcapStream = {
 	src: string;
 	dst: string;
@@ -497,8 +497,13 @@ export function isUsbStream({ src, dst }: { src: string; dst: string }): boolean
 	return src.startsWith('USB ') || dst.startsWith('USB ');
 }
 
+/** Whether a stream was sent over UDP. The core starts the sender's name with it. */
+export function isUdpStream({ src }: { src: string }): boolean {
+	return src.startsWith('UDP ');
+}
+
 /** What a packet capture carried, read rather than replayed: the protocol mix,
- *  who talked to whom, the DNS questions, and the reassembled TCP streams that
+ *  who talked to whom, the DNS questions, and the reassembled streams that
  *  hold anything split across packets. Null when the file is not a capture. */
 export type PcapCapture = {
 	/** "pcap" or "pcapng". */
@@ -1025,7 +1030,7 @@ export type NestedArtifact = {
 	 *  hid in it; `shifted` is the whole file with its bits moved back; `code` is what a QR code or a
 	 *  barcode in a picture says; `archive` is a file in a tar, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
-	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP direction, what a USB device
+	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP or UDP direction, what a USB device
 	 *  sent or typed, and a blob a reader held. */
 	source:
 		| 'zip'
