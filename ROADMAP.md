@@ -327,6 +327,8 @@ or on your own machine for Remora's scanner.
 - [x] QR codes and barcodes in images, also in a single bit plane or GIF frame
 - [x] MP3, FLAC and OGG, for the spectrogram, Morse and DTMF
 - [x] Zero-width characters and whitespace that hide text
+- [x] Text a program builds in its code, a value at a time, and flags or hex built
+      that way under a one-byte XOR
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.

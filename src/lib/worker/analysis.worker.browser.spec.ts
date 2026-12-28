@@ -1227,6 +1227,17 @@ describe('a file built to get in the way', () => {
 			expect(allFindings(response.nested?.roots ?? [])).toContain('CTF{policy_pass}');
 		});
 
+		it('reads a flag a program builds in its code, as hex under a XOR', async () => {
+			const stores = [...ascii('66 6c 61 67 7b 69 6e 5f 63 6f 64 65 7d')].flatMap((byte, at) => [
+				...[0xc7, 0x84, 0x24, at * 4, 0, 0, 0],
+				...[byte ^ 0x11, 0, 0, 0]
+			]);
+			const response = await analyse(
+				concat(ascii('\x7fELF'), new Uint8Array(60), Uint8Array.from(stores))
+			);
+			expect(allFindings(response.nested?.roots ?? [])).toContain('flag{in_code}');
+		});
+
 		describe('with every bit moved along', () => {
 			/** The file with `bits` ones put in front of it. */
 			const late = (file: Uint8Array, bits: number) =>

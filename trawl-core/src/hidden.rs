@@ -1,9 +1,12 @@
 //! Messages written in characters nobody sees: zero-width ones, Unicode tags, variation
-//! selectors, and the spaces and tabs at the ends of lines.
+//! selectors, and the spaces and tabs at the ends of lines. Also text a program puts together
+//! in its code, which no search of the file's bytes would meet.
 //!
 //! The cover around them reads perfectly well, so nothing about it says there is more. Every
 //! reading here is a guess at someone's alphabet, and is kept only when it comes out as text
 //! or as a file.
+
+use std::collections::BTreeMap;
 
 use crate::bytes;
 use crate::inflate::pack;
@@ -37,10 +40,21 @@ fn zero_width(c: char) -> bool {
 /// four, so what is present does not give it away.
 const USUAL: [char; 4] = ['\u{200c}', '\u{200d}', '\u{202c}', '\u{feff}'];
 
-/// Everything hidden in a text, at most one reading for each way of hiding it.
+/// Fewest bytes stored side by side that are looked at as text.
+const MIN_STORED: usize = 8;
+
+/// Most stored bytes tried as text, since each is tried under every key.
+const MAX_STORED: usize = 1 << 16;
+
+/// Most texts taken from one program.
+const MAX_BUILT: usize = 64;
+
+/// Everything hidden in a text, at most one reading for each way of hiding it, or every text
+/// a program builds in its code.
 pub fn read(data: &[u8]) -> Vec<Hidden> {
     if data.contains(&0) {
-        return Vec::new();
+        let program = data.starts_with(b"\x7fELF") || data.starts_with(b"MZ");
+        return if program { in_code(data) } else { Vec::new() };
     }
     let text = String::from_utf8_lossy(&data[..data.len().min(MAX_INPUT)]);
 
@@ -294,6 +308,159 @@ fn in_line_ends(text: &str) -> Option<Vec<u8>> {
         out.extend(readings.filter(|bytes| reads_well(bytes)));
     }
     best(out)
+}
+
+/// A constant that an x86 instruction writes at an offset from a register.
+struct Store {
+    length: usize,
+    register: u8,
+    offset: i32,
+    width: usize,
+    value: [u8; 8],
+}
+
+/// The `mov [register + offset], constant` that `code` opens with, if it does.
+///
+/// shortcut: text moved through a register is not read, nor is text stored by an index or
+/// eight bytes at a time from r8 to r15, add them when a challenge needs one.
+fn store(code: &[u8]) -> Option<Store> {
+    let prefix = matches!(code.first()?, 0x48 | 0x66);
+    let mut at = usize::from(prefix);
+    let (width, constant) = match (code[0], *code.get(at)?) {
+        (0x48, 0xc7) => (8, 4),
+        (0x66, 0xc7) => (2, 2),
+        (0xc7, _) => (4, 4),
+        (0xc6, _) => (1, 1),
+        _ => return None,
+    };
+    let form = *code.get(at + 1)?;
+    let (reach, register) = (form >> 6, form & 7);
+    if form & 0x38 != 0 || reach == 3 || (reach == 0 && register == 5) {
+        return None;
+    }
+    at += 2;
+    if register == 4 {
+        // The stack pointer takes a byte more, and 0x24 says nothing is added to it.
+        if *code.get(at)? != 0x24 {
+            return None;
+        }
+        at += 1;
+    }
+    let offset = match reach {
+        0 => 0,
+        1 => i32::from(*code.get(at)? as i8),
+        _ => i32::from_le_bytes(code.get(at..at + 4)?.try_into().ok()?),
+    };
+    at += [0, 1, 4][usize::from(reach)];
+    let written = code.get(at..at + constant)?;
+    // Only the eight-byte store is wider than its constant, and it extends the sign.
+    let mut value = [if written[constant - 1] & 0x80 == 0 { 0 } else { 0xff }; 8];
+    value[..constant].copy_from_slice(written);
+    Some(Store { length: at + constant, register, offset, width, value })
+}
+
+/// Text a program writes into memory a piece at a time, as it stands or under a one-byte XOR.
+fn in_code(data: &[u8]) -> Vec<Hidden> {
+    let mut found: Vec<Hidden> = Vec::new();
+    let mut tried = 0;
+    let mut at = 0;
+    while at < data.len() && tried < MAX_STORED && found.len() < MAX_BUILT {
+        let mut written = BTreeMap::new();
+        let mut register = None;
+        while let Some(store) = store(&data[at..]) {
+            let moved = register.is_some_and(|register| register != store.register);
+            if moved || written.len() == MAX_STORED {
+                break;
+            }
+            register = Some(store.register);
+            written.insert(store.offset, (store.width, store.value));
+            at += store.length;
+        }
+        if register.is_none() {
+            at += 1;
+        }
+        let written: Vec<_> = written.into_iter().collect();
+        for run in written.chunk_by(|a, b| i64::from(a.0) + a.1.0 as i64 == i64::from(b.0)) {
+            if tried >= MAX_STORED || found.len() == MAX_BUILT {
+                break;
+            }
+            let mut bytes = stored(run);
+            bytes.truncate(MAX_STORED);
+            if bytes.len() < MIN_STORED {
+                continue;
+            }
+            tried += bytes.len();
+            if let Some(hidden) = unmasked(&bytes)
+                && !found.iter().any(|one| one.bytes == hidden.bytes)
+            {
+                found.push(hidden);
+            }
+        }
+    }
+    found
+}
+
+/// The bytes a run of stores spells: one for each, when none holds more, or all they wrote.
+fn stored(run: &[(i32, (usize, [u8; 8]))]) -> Vec<u8> {
+    let single = run.iter().all(|(_, (width, value))| value[1..*width].iter().all(|&b| b == 0));
+    let mut bytes: Vec<u8> = run
+        .iter()
+        .flat_map(|(_, (width, value))| &value[..if single { 1 } else { *width }])
+        .copied()
+        .collect();
+    // What sits beside the text is often a counter set to zero.
+    while bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    bytes.drain(..bytes.iter().take_while(|&&b| b == 0).count());
+    bytes
+}
+
+/// Stored bytes as text. A flag under any key comes first, since a masked one can still look
+/// like words, and hex under one key is often hex under the next.
+fn unmasked(bytes: &[u8]) -> Option<Hidden> {
+    // Under some key `entries[index]` and `des_menu` are shaped like flags, so what is mostly
+    // letters already has to come out with a tag that is known.
+    let letters = bytes.iter().filter(|b| b.is_ascii_alphanumeric() || b" _\0".contains(b)).count();
+    let words = letters * 3 >= bytes.len() * 2;
+    let under = |key: u8| -> Vec<u8> { bytes.iter().map(|b| b ^ key).collect() };
+    let hidden = |key: u8| Hidden {
+        method: if key == 0 { "program code" } else { "program code under a one-byte XOR" },
+        bytes: under(key),
+    };
+    let has_flag = |key: &u8| {
+        let text = under(*key);
+        let flags = if *key != 0 && words {
+            bytes::flag_candidates_for_tags(&text, &[])
+        } else {
+            bytes::flag_candidates(&text)
+        };
+        (is_message(&text) && !flags.is_empty())
+            || from_hex(&text).is_some_and(|hex| !bytes::flag_candidates(&hex).is_empty())
+    };
+    if let Some(key) = (0..=255).find(has_flag) {
+        return Some(hidden(key));
+    }
+    if reads_well(bytes) {
+        return Some(hidden(0));
+    }
+    (0..=255)
+        .filter_map(|key| Some((plainness(&from_hex(&under(key))?), key)))
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map(|(_, key)| hidden(key))
+}
+
+/// The message that text is hex for, with or without spaces between the pairs.
+fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = text
+        .iter()
+        .filter(|&&b| b != b' ')
+        .map(|&b| char::from(b).to_digit(16).map(|digit| digit as u8))
+        .collect::<Option<_>>()?;
+    if digits.len() < 2 * MIN_STORED || !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    as_bytes(&digits, 16, 2).filter(|bytes| is_message(bytes))
 }
 
 #[cfg(test)]

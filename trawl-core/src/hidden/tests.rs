@@ -215,3 +215,159 @@ fn stray_trailing_spaces_are_not_a_message() {
         seen.iter().map(|h| (h.method, String::from_utf8_lossy(&h.bytes))).take(5).collect();
     assert!(seen.len() <= 5, "{} of 5000: {shown:?}", seen.len());
 }
+
+/// A program that writes `values` side by side, `width` bytes each, below the frame pointer.
+fn program(values: &[u32], width: usize) -> Vec<u8> {
+    let mut code = b"\x7fELF\0\0\0\0".to_vec();
+    for (at, value) in values.iter().enumerate() {
+        code.extend(match width {
+            1 => &[0xc6, 0x85][..],
+            2 => &[0x66, 0xc7, 0x85],
+            4 => &[0xc7, 0x85],
+            _ => &[0x48, 0xc7, 0x85],
+        });
+        code.extend((at as i32 * width as i32 - 0x400).to_le_bytes());
+        code.extend(&value.to_le_bytes()[..width.min(4)]);
+    }
+    code.push(0xc3);
+    code
+}
+
+fn built(code: &[u8]) -> Vec<(&'static str, String)> {
+    read(code).into_iter().map(|h| (h.method, String::from_utf8(h.bytes).unwrap())).collect()
+}
+
+#[test]
+fn text_a_program_builds_in_its_code_is_read() {
+    let hex: String = MESSAGE.bytes().map(|b| format!("{b:02x} ")).collect();
+    let unspaced = hex.replace(' ', "");
+    for width in [1, 2, 4, 8] {
+        let plain: Vec<u32> = MESSAGE.bytes().map(u32::from).collect();
+        assert_eq!(built(&program(&plain, width)), [("program code", MESSAGE.into())]);
+        for text in [MESSAGE, hex.trim_end(), &unspaced] {
+            for key in [0x01, 0x11, 0x20, 0x5a, 0x5b, 0xff] {
+                let masked: Vec<u32> = text.bytes().map(|b| u32::from(b ^ key)).collect();
+                assert_eq!(
+                    built(&program(&masked, width)),
+                    [("program code under a one-byte XOR", text.into())],
+                    "{width} bytes under {key:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_stored_four_letters_at_a_time_is_read() {
+    for text in ["flag{four_letters_go_in_at_once}", "flag{in_fours!!}"] {
+        let words: Vec<u32> =
+            text.as_bytes().chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(built(&program(&words, 4)), [("program code", text.into())]);
+    }
+}
+
+#[test]
+fn stores_from_the_stack_pointer_are_read_in_the_order_of_their_places() {
+    let mut code = b"MZ".to_vec();
+    for (at, letter) in MESSAGE.bytes().enumerate().rev() {
+        code.extend([0xc6, 0x44, 0x24, at as u8, letter]);
+    }
+    assert_eq!(built(&code), [("program code", MESSAGE.into())]);
+}
+
+#[test]
+fn a_counter_beside_the_text_is_left_out() {
+    let mut values: Vec<u32> = MESSAGE.bytes().map(u32::from).collect();
+    values.insert(0, 0);
+    values.push(0);
+    assert_eq!(built(&program(&values, 4)), [("program code", MESSAGE.into())]);
+}
+
+#[test]
+fn numbers_a_program_stores_are_not_text() {
+    let counting: Vec<u32> = (0..64).collect();
+    let squares: Vec<u32> = (0..64).map(|n| n * n).collect();
+    let mixed: Vec<u32> = (0..64u32).map(|n| n.wrapping_mul(2_654_435_761) >> 24).collect();
+    for values in [&counting, &squares, &mixed, &vec![7; 64], &vec![0; 64]] {
+        for width in [1, 4, 8] {
+            assert_eq!(built(&program(values, width)), []);
+        }
+    }
+}
+
+#[test]
+fn a_masked_flag_that_looks_like_words_is_unmasked() {
+    let masked: Vec<u32> = "flag{stackflag}".bytes().map(|b| u32::from(b ^ 0x20)).collect();
+    let how = "program code under a one-byte XOR";
+    assert_eq!(built(&program(&masked, 1)), [(how, "flag{stackflag}".into())]);
+
+}
+
+#[test]
+fn a_masked_flag_with_a_tag_of_its_own_is_unmasked() {
+    let how = "program code under a one-byte XOR";
+    for text in ["sun{hidden}", "uiuc{made_in_code}"] {
+        for key in [0x5a, 0x80, 0xff] {
+            let masked: Vec<u32> = text.bytes().map(|b| u32::from(b ^ key)).collect();
+            assert_eq!(built(&program(&masked, 1)), [(how, text.into())], "under {key:#x}");
+        }
+    }
+}
+
+#[test]
+fn ordinary_text_in_a_program_is_not_made_into_a_flag() {
+    for text in [
+        "entries[index]",
+        "entries[index]\0name",
+        "des_menu",
+        "usage: file [options]",
+        "Could not open the file [%s]",
+    ] {
+        let words: Vec<u32> = text.bytes().map(u32::from).collect();
+        let found = built(&program(&words, 1));
+        assert!(found.iter().all(|(how, said)| *how == "program code" && said == text), "{found:?}");
+    }
+}
+
+#[test]
+fn a_text_that_opens_like_a_program_is_still_a_text() {
+    let hidden = spelled(MESSAGE.bytes().map(u32::from), &USUAL, 4);
+    assert_eq!(only(&format!("MZ{}", scattered(&hidden))).1, MESSAGE);
+}
+
+#[test]
+fn a_program_full_of_texts_gives_up_a_few() {
+    let (mut apart, mut together) = (b"MZ\0".to_vec(), b"MZ\0".to_vec());
+    for n in 0..200 {
+        for (at, letter) in format!("flag{{number_{n}}}").bytes().enumerate() {
+            let place = (n * 32 + at as i32).to_le_bytes();
+            for code in [&mut apart, &mut together] {
+                code.extend([0xc6, 0x85]);
+                code.extend(place);
+                code.push(letter);
+            }
+        }
+        apart.push(0xc3);
+    }
+    assert_eq!(read(&apart).len(), MAX_BUILT);
+    assert_eq!(read(&together).len(), MAX_BUILT);
+}
+
+#[test]
+fn a_program_cut_short_anywhere_is_read_to_its_end() {
+    let values: Vec<u32> = MESSAGE.bytes().map(u32::from).collect();
+    for width in [1, 2, 4, 8] {
+        let whole = program(&values, width);
+        for end in 0..whole.len() {
+            read(&whole[..end]);
+        }
+    }
+}
+
+#[test]
+fn a_program_of_nothing_but_stores_does_not_take_long() {
+    let values: Vec<u32> = (0..500_000u32).map(|n| n.wrapping_mul(2_654_435_761) >> 24).collect();
+    let started = std::time::Instant::now();
+    assert!(built(&program(&values, 1)).is_empty());
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}

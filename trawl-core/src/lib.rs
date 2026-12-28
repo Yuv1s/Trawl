@@ -404,7 +404,7 @@ pub fn mantis_packed_pass(data: &[u8], tags: &str, remaining_depth: usize) -> Ve
     out
 }
 
-/// Messages hidden in a text's unseen characters, packed: see `hidden::packed`.
+/// Messages in a text's unseen characters or a program's code, packed: see `hidden::packed`.
 #[wasm_bindgen]
 pub fn hidden_text(data: &[u8]) -> Vec<u8> {
     hidden::packed(data)

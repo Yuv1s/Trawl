@@ -68,7 +68,8 @@ their own software does and then looks at what that software skips:
   which shows up leftovers from an earlier revision. Compressed streams get inflated
   and scanned.
 - ELF and PE binaries are read for their sections, imports and the protections they
-  declare. Trawl doesn't disassemble anything.
+  declare, and for text their code writes one value at a time, or a flag or hex written
+  that way under a one-byte XOR. Trawl doesn't disassemble anything.
 - Windows registry hives are walked for the USB devices and volumes they remember and
   when each key was last written.
 - SQLite databases are read for their tables and rows, including deleted rows still
