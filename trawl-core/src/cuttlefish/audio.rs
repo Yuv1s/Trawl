@@ -11,6 +11,7 @@
 
 use super::assess;
 use crate::bytes;
+use crate::spectrogram::fft;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Params {
@@ -168,78 +169,217 @@ fn morse_char(code: &str) -> Option<char> {
     })
 }
 
-pub fn detect_morse(samples: &[i32], channels: usize, sample_rate: u32) -> Option<ToneFinding> {
-    let signal = tone_signal(samples, channels);
-    let window = milliseconds(sample_rate, 10).max(32);
-    let hop = window;
-    if signal.len() < window.saturating_mul(8) || hop == 0 {
+/// The level that best parts a low group from a high one, and how much of the spread
+/// that parting explains, from 0 to 1. This is Otsu's method.
+fn split(values: &[f64]) -> Option<(f64, f64)> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let count = sorted.len() as f64;
+    let total: f64 = sorted.iter().sum();
+    let mean = total / count;
+    let spread = sorted.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+
+    let mut sum = 0.0;
+    let mut best = (0.0, 0.0);
+    for (i, value) in sorted.iter().enumerate().take(sorted.len().saturating_sub(1)) {
+        sum += value;
+        let low = (i + 1) as f64;
+        let (below, above) = (sum / low, (total - sum) / (count - low));
+        let between = low * (count - low) / (count * count) * (above - below).powi(2);
+        if between > best.1 {
+            best = ((below + above) / 2.0, between);
+        }
+    }
+    (spread > 0.0).then(|| (best.0, best.1 / spread))
+}
+
+/// Whether the tone was on, and for how many readings.
+type Run = (bool, f64);
+
+/// Where a level is above `threshold` and where it is not. An edge falls between two
+/// readings, since a quick dot is only a few of them long.
+fn runs_of(levels: &[f64], threshold: f64) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut from = 0.0;
+    for (i, pair) in levels.windows(2).enumerate() {
+        let on = pair[0] > threshold;
+        if on != (pair[1] > threshold) {
+            let edge = i as f64 + (threshold - pair[0]) / (pair[1] - pair[0]);
+            runs.push((on, edge - from));
+            from = edge;
+        }
+    }
+    if let Some(last) = levels.last() {
+        runs.push((*last > threshold, levels.len() as f64 - from));
+    }
+    runs
+}
+
+/// Joins runs, folding any shorter than `least` into the one before it.
+fn join_runs(runs: impl IntoIterator<Item = Run>, least: f64) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    for (on, length) in runs {
+        match out.last_mut() {
+            Some(last) if last.0 == on || length < least => last.1 += length,
+            _ => out.push((on, length)),
+        }
+    }
+    out
+}
+
+/// The usual length of a dot and of a dash.
+fn dot_and_dash(runs: &[Run]) -> Option<(f64, f64)> {
+    let mut lengths: Vec<f64> = runs.iter().filter(|run| run.0).map(|run| run.1).collect();
+    if lengths.len() < 5 {
+        return None;
+    }
+    lengths.sort_by(f64::total_cmp);
+    let logs: Vec<f64> = lengths.iter().map(|length| length.ln()).collect();
+    let (cut, _) = split(&logs)?;
+    let (dots, dashes) = lengths.split_at(logs.partition_point(|&length| length <= cut));
+    Some((*dots.get(dots.len() / 2)?, *dashes.get(dashes.len() / 2)?))
+}
+
+struct Keying {
+    decoded: String,
+    letters: usize,
+    valid: usize,
+    error: f64,
+}
+
+/// Reads one level over time as Morse, when its lengths fit Morse timing.
+///
+/// shortcut: needs five beeps with both dots and dashes among them, since beeps of one
+/// length could be either. Take the unit from the gaps if a real file needs it.
+fn read_keying(levels: &[f64]) -> Option<Keying> {
+    let (threshold, clear) = split(levels)?;
+    if clear < 0.8 {
         return None;
     }
 
-    let rms: Vec<f64> = signal
-        .chunks(window)
-        .map(|frame| {
-            (frame.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>()
-                / frame.len().max(1) as f64)
-                .sqrt()
+    let mut runs = join_runs(runs_of(levels, threshold), 2.0);
+    let (first_dot, _) = dot_and_dash(&runs)?;
+    runs = join_runs(runs, first_dot * 0.6);
+    let (dot, dash) = dot_and_dash(&runs)?;
+
+    // A soft edge or an echo shortens every beep and lengthens every gap by the same
+    // amount, or the reverse, so the unit comes from the difference between the two.
+    let unit = (dash - dot) / 2.0;
+    let slack = unit - dot;
+    if dash < dot * 2.0 || !(-0.25..=0.6).contains(&(slack / unit)) {
+        return None;
+    }
+
+    let first = runs.iter().position(|run| run.0)?;
+    let last = runs.iter().rposition(|run| run.0)?;
+    let mut read = Keying { decoded: String::new(), letters: 0, valid: 0, error: 0.0 };
+    let mut code = String::new();
+    let mut measured = 0usize;
+    for &(on, length) in runs[first..=last].iter().chain([&(false, f64::INFINITY)]) {
+        let units = if on { length + slack } else { length - slack } / unit;
+        // People often stretch the gap between letters, so a long one is no misfit.
+        if on || units < 3.0 {
+            read.error += (units - 1.0).abs().min((units - 3.0).abs());
+            measured += 1;
+        }
+        if on {
+            code.push(if units > 2.0 { '-' } else { '.' });
+        } else if units > 2.0 {
+            let letter = morse_char(&code);
+            read.decoded.push(letter.unwrap_or('?'));
+            read.letters += 1;
+            read.valid += letter.is_some() as usize;
+            code.clear();
+            if units > 5.0 {
+                read.decoded.push(' ');
+            }
+        }
+    }
+    read.decoded.truncate(read.decoded.trim_end().len());
+    read.error /= measured.max(1) as f64;
+
+    // A tune's notes can fit the timing by chance, but as a few letters, or as lone
+    // beeps, which are all E and T.
+    let lone = read.decoded.chars().filter(|c| matches!(c, 'E' | 'T')).count();
+    let fits = read.error <= if read.letters < 6 { 0.05 } else { 0.12 };
+    (fits && read.letters >= 2 && read.valid * 4 >= read.letters * 3 && lone * 4 <= read.letters * 3)
+        .then_some(read)
+}
+
+/// Morse is often laid over a song, where the sound as a whole never goes quiet, so
+/// each of the strongest pitches is read by itself as well as the overall loudness.
+///
+/// shortcut: pitches are ranked over the whole recording, so a short message in a long
+/// song can miss the cut, and so can beeps over 4 kHz, which the slowed-down copy blurs.
+/// Rank a stretch at a time, or read the full rate, if a real file needs it.
+pub fn detect_morse(samples: &[i32], channels: usize, sample_rate: u32) -> Option<ToneFinding> {
+    const PITCHES: usize = 8;
+    const LOWEST_PITCH: usize = 200;
+
+    let factor = (sample_rate / 8000).max(1);
+    let rate = (sample_rate / factor) as usize;
+    if rate < 1000 {
+        return None;
+    }
+    let hop = rate * 8 / 1000;
+    let size = (rate / 50).next_power_of_two();
+
+    let full = tone_signal(samples, channels);
+    let loudness: Vec<f64> = full
+        .chunks(hop * factor as usize)
+        .map(|part| {
+            (part.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / part.len() as f64).sqrt()
         })
         .collect();
-    let peak = rms.iter().copied().fold(0.0f64, f64::max);
-    if peak < 64.0 {
-        return None;
-    }
-    let threshold = peak * 0.25;
-    let states: Vec<bool> = rms.iter().map(|&value| value >= threshold).collect();
-
-    let mut runs = Vec::new();
-    let mut at = 0;
-    while at < states.len() {
-        let on = states[at];
-        let mut end = at + 1;
-        while end < states.len() && states[end] == on {
-            end += 1;
-        }
-        runs.push((on, end - at));
-        at = end;
-    }
-    let shortest = runs.iter().filter(|(on, _)| *on).map(|(_, len)| *len).min()?;
-    if shortest == 0 {
+    if loudness.iter().copied().fold(0.0, f64::max) < 64.0 {
         return None;
     }
 
-    let mut decoded = String::new();
-    let mut code = String::new();
-    let mut valid = 0usize;
-    for (on, length) in runs {
-        let units = (length as f32 / shortest as f32).round() as usize;
-        if on {
-            code.push(if units >= 2 { '-' } else { '.' });
-            continue;
-        }
-        if units >= 3 && !code.is_empty() {
-            if let Some(letter) = morse_char(&code) {
-                decoded.push(letter);
-                valid += 1;
-            } else {
-                decoded.push('?');
-            }
-            code.clear();
-        }
-        if units >= 6 && !decoded.ends_with(' ') {
-            decoded.push(' ');
+    // Quiet at both ends lets a beep that starts or ends the recording be seen whole.
+    let mut signal = vec![0.0f32; size];
+    signal.extend(
+        full.chunks(factor as usize).map(|chunk| chunk.iter().sum::<f32>() / chunk.len() as f32),
+    );
+    signal.resize(signal.len() + size, 0.0);
+    drop(full);
+
+    let window: Vec<f32> = (0..size)
+        .map(|i| (core::f32::consts::PI * i as f32 / size as f32).sin().powi(2))
+        .collect();
+    let bins = size / 2;
+    let mut spectra: Vec<f32> = Vec::with_capacity((signal.len() / hop + 1) * bins);
+    for frame in signal.windows(size).step_by(hop) {
+        let mut re: Vec<f32> = frame.iter().zip(&window).map(|(v, w)| v * w).collect();
+        let mut im = vec![0.0; size];
+        fft(&mut re, &mut im);
+        spectra.extend(re.iter().zip(&im).take(bins).map(|(r, i)| r.hypot(*i)));
+    }
+
+    let mut strength = vec![0.0f64; bins];
+    for frame in spectra.chunks_exact(bins) {
+        for (sum, &value) in strength.iter_mut().zip(frame) {
+            *sum += value as f64;
         }
     }
-    if !code.is_empty()
-        && let Some(letter) = morse_char(&code) {
-        decoded.push(letter);
-        valid += 1;
-    }
-    let letters = decoded.chars().filter(|c| !c.is_whitespace()).count();
-    (letters >= 2 && valid * 4 >= letters * 3).then_some(ToneFinding {
+    let mut pitches: Vec<usize> = ((LOWEST_PITCH * size / rate).max(1)..bins - 1)
+        .filter(|&k| strength[k] >= strength[k - 1] && strength[k] > strength[k + 1])
+        .collect();
+    pitches.sort_by(|&a, &b| strength[b].total_cmp(&strength[a]));
+    pitches.truncate(PITCHES);
+
+    let units = loudness.len();
+    let read = pitches
+        .iter()
+        .map(|&pitch| spectra.iter().skip(pitch).step_by(bins).map(|&v| v as f64).collect())
+        .chain([loudness])
+        .filter_map(|levels: Vec<f64>| read_keying(&levels))
+        .max_by(|a, b| a.valid.cmp(&b.valid).then(b.error.total_cmp(&a.error)))?;
+
+    Some(ToneFinding {
         kind: "Morse",
-        decoded,
-        confidence: valid as f32 / letters.max(1) as f32,
-        units: rms.len(),
+        confidence: read.valid as f32 / read.letters as f32,
+        decoded: read.decoded,
+        units,
     })
 }
 
