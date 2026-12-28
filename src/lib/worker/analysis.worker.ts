@@ -81,6 +81,7 @@ import type {
 	AesSolved
 } from './protocol';
 import { shiftBack } from '$lib/bits';
+import { multiplied } from '$lib/analysis/product';
 import { attack, looksLikeRsa, parse, RSA_LIMIT } from '$lib/analysis/rsa';
 import { solveSet } from '$lib/analysis/rsa-set';
 import { usbTimeline } from '$lib/analysis/usb-timeline';
@@ -195,6 +196,8 @@ const RECURSION_AGGREGATE_LIMIT = 64 << 20; // bytes across the children analyse
 /** What the budgets above count is not what a child costs, since a small file can be built
  *  to take any detector as long as it is allowed. So the walk has a clock as well. */
 const RECURSION_TIME_LIMIT = 30_000;
+/** Time all the numbers of one file get to be taken apart. */
+const FACTOR_TIME_LIMIT = 8_000;
 /** Skipped children written out, past which they are counted and no more. */
 const RECURSION_SKIPS_LISTED = 512;
 /** Findings kept from across the tree. A nested file can hold as many as a root can. */
@@ -835,6 +838,7 @@ class Walk {
 	private covers = 0;
 	private entryLocks = 0;
 	private unlockTime = 0;
+	private factorTime = 0;
 	/** Nodes admitted, whether their run ended analysed or in an error. */
 	analysed = 0;
 	/** Nodes never admitted, listed or not. */
@@ -1440,6 +1444,16 @@ class Walk {
 			looksLikeRsa(item.text) && rsaSized(item.text)
 				? attack(item.text).recovered.find((found) => found.message !== undefined)
 				: undefined;
+		const started = performance.now();
+		const product =
+			rsa === undefined
+				? multiplied(
+						item.text,
+						(bytes) => scanFlags(bytes, flagTags).flags.length > 0,
+						Math.min(FACTOR_TIME_LIMIT - this.factorTime, this.deadline - started)
+					)
+				: null;
+		this.factorTime += performance.now() - started;
 		if (rsa?.message !== undefined) {
 			made = {
 				name: `${item.name}: ${rsa.attack}`,
@@ -1447,6 +1461,9 @@ class Walk {
 				bytes: Uint8Array.from(rsa.message, (char) => char.charCodeAt(0)),
 				flags: []
 			};
+		} else if (product) {
+			const how = 'two numbers multiplied together';
+			made = { name: `${item.name}: ${how}`, detector: how, bytes: product, flags: [] };
 		} else {
 			const { steps, bytes } = await unwrapText(item.bytes, flagTags);
 			if (steps.length === 0) return;

@@ -208,6 +208,7 @@ or on your own machine for Remora's scanner.
       scorer is blind, not wrong, so it stops guessing and hands over the list
 - [x] RSA: small exponent, two or three close primes, a shared prime between two
       keys, and a private exponent chosen too small
+- [x] A flag cut in two and multiplied into one number, in a file of its own
 
 ### Remora, the web-exploration half
 

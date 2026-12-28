@@ -162,7 +162,7 @@ export function parse(text: string): Parameters {
 }
 
 /** Miller-Rabin over the first twelve primes, for odd numbers. */
-function isPrime(value: bigint): boolean {
+export function isPrime(value: bigint): boolean {
 	let odd = value - ONE;
 	let halvings = 0;
 	for (; !(odd & ONE); halvings++) odd >>= ONE;

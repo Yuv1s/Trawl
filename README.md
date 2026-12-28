@@ -88,9 +88,10 @@ Unicode tags or spaces at the ends of lines. If what's underneath is encrypted, 
 Caesar, Vigenère, affine, 2x2 Hill, rail fence, columnar transposition and simple
 substitution, each recovering its own key without asking you for one. It also names
 hash formats, reads Bacon and Polybius, runs Brainfuck and goes after badly built
-RSA keys. When nothing fires it lays out every rotation it knows with the promising
-ones first, so you can finish by eye, and you can type in a key if you already have
-one. Mantis won't guess: an answer that is a token reads like nothing to a scorer,
+RSA keys. A file that is one number, a flag's two halves multiplied together, is taken
+apart when its factors are small enough. When nothing fires it lays out every rotation
+it knows with the promising ones first, so you can finish by eye, and you can type in a
+key if you already have one. Mantis won't guess: an answer that is a token reads like nothing to a scorer,
 and saying so beats picking one at random and sounding sure.
 
 A link is the third kind of input. Remora, the web-exploration half, is for a
