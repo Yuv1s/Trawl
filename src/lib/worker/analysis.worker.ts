@@ -1880,7 +1880,7 @@ function messagesIn<T>(packed: Uint8Array): (T & { bytes: Uint8Array })[] {
 	return found.map((one) => ({ ...one, bytes: packed.slice(at, (at += one.size)) }));
 }
 
-/** Messages in the characters of a text nobody sees, or that a program builds in its code. */
+/** Messages in the characters of a text nobody sees, or that a program builds or checks in pieces. */
 function hiddenIn(bytes: Uint8Array): { method: string; bytes: Uint8Array }[] {
 	return messagesIn<{ method: string }>(hidden_text(bytes));
 }

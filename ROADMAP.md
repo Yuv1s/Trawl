@@ -329,6 +329,7 @@ or on your own machine for Remora's scanner.
 - [x] Zero-width characters and whitespace that hide text
 - [x] Text a program builds in its code, a value at a time, and flags or hex built
       that way under a one-byte XOR
+- [x] Flags checked a piece at a time in unoptimised 64-bit GCC builds, put back in order
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.

@@ -1,6 +1,6 @@
 //! Messages written in characters nobody sees: zero-width ones, Unicode tags, variation
 //! selectors, and the spaces and tabs at the ends of lines. Also text a program puts together
-//! in its code, which no search of the file's bytes would meet.
+//! in its code, or checks a piece at a time, which no search of the file's bytes would meet.
 //!
 //! The cover around them reads perfectly well, so nothing about it says there is more. Every
 //! reading here is a guess at someone's alphabet, and is kept only when it comes out as text
@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::binary;
 use crate::bytes;
 use crate::inflate::pack;
 use crate::json::{push_field, push_number};
@@ -49,12 +50,22 @@ const MAX_STORED: usize = 1 << 16;
 /// Most texts taken from one program.
 const MAX_BUILT: usize = 64;
 
+/// Most comparisons looked at in one program, since each asks every segment for its address.
+const MAX_COMPARED: usize = 4096;
+
+/// Longest piece a program is thought to compare at once.
+const MAX_PIECE: usize = 64;
+
 /// Everything hidden in a text, at most one reading for each way of hiding it, or every text
-/// a program builds in its code.
+/// a program builds in its code or checks in pieces.
 pub fn read(data: &[u8]) -> Vec<Hidden> {
     if data.contains(&0) {
-        let program = data.starts_with(b"\x7fELF") || data.starts_with(b"MZ");
-        return if program { in_code(data) } else { Vec::new() };
+        if !data.starts_with(b"\x7fELF") && !data.starts_with(b"MZ") {
+            return Vec::new();
+        }
+        let mut found = in_code(data);
+        found.extend(in_pieces(data));
+        return found;
     }
     let text = String::from_utf8_lossy(&data[..data.len().min(MAX_INPUT)]);
 
@@ -461,6 +472,83 @@ fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     as_bytes(&digits, 16, 2).filter(|bytes| is_message(bytes))
+}
+
+/// Flags a program checks a piece at a time, as `strncmp(input + 8, "piece", 5)` does. The
+/// pieces can lie in the file in any order, and the offsets say which one is right.
+///
+/// shortcut: only the calls GCC makes in 64-bit ELF files built without optimisation are read,
+/// and only the first piece a function compares at each offset, add more when a challenge needs it.
+fn in_pieces(data: &[u8]) -> Vec<Hidden> {
+    let mut segments = binary::read(data).map(|binary| binary.segments).unwrap_or_default();
+    segments.retain(|segment| segment.kind == "LOAD");
+    let shift = |from: u64, to: u64, at: u64, size: u64| {
+        at.checked_sub(from).filter(|&inside| inside < size).and_then(|inside| to.checked_add(inside))
+    };
+    // Every function has its own stack, so the same place in another is another input.
+    let mut function = 0;
+    let compared = (0..data.len()).filter_map(|at| {
+        if data[at..].starts_with(&[0x55, 0x48, 0x89, 0xe5]) {
+            function = at;
+        }
+        comparison(data, at).map(|found| (function, found))
+    });
+    let pieces = compared.take(MAX_COMPARED).filter_map(|(function, found)| {
+        let (input, offset, length, reach, next) = found;
+        let address = segments.iter().find_map(|s| shift(s.offset, s.address, next, s.file_size))?;
+        let target = address.checked_add_signed(reach)?;
+        let start = segments.iter().find_map(|s| shift(s.address, s.offset, target, s.file_size))?;
+        let piece = data.get(usize::try_from(start).ok()?..)?.get(..length)?;
+        piece.iter().all(|b| (b' '..=b'~').contains(b)).then_some(((function, input), offset, piece))
+    });
+    let mut inputs: BTreeMap<_, BTreeMap<usize, &[u8]>> = BTreeMap::new();
+    for (input, offset, piece) in pieces {
+        inputs.entry(input).or_default().entry(offset).or_insert(piece);
+    }
+    let mut found: Vec<Hidden> = Vec::new();
+    for pieces in inputs.into_values() {
+        let pieces: Vec<_> = pieces.into_iter().collect();
+        for run in pieces.chunk_by(|a, b| a.0 + a.1.len() == b.0).filter(|run| run.len() > 1) {
+            let bytes: Vec<u8> = run.iter().flat_map(|(_, piece)| *piece).copied().collect();
+            if !bytes::flag_candidates(&bytes).is_empty()
+                && found.len() < MAX_BUILT
+                && !found.iter().any(|one| one.bytes == bytes)
+            {
+                found.push(Hidden { method: "the pieces a program checks", bytes });
+            }
+        }
+    }
+    found
+}
+
+/// What is compared when the address of a constant is loaded at `at`, just after a length: how
+/// the input is reached, the offset in it, the length, and how far past `next` the constant is.
+fn comparison(data: &[u8], at: usize) -> Option<(&[u8], usize, usize, i64, u64)> {
+    let &[0x48, 0x8d, form, a, b, c, d] = data.get(at..at + 7)? else {
+        return None;
+    };
+    let (before, &[0xba, length, 0, 0, 0]) = data[..at].split_last_chunk::<5>()? else {
+        return None;
+    };
+    if form & 0xc7 != 5 || length == 0 || usize::from(length) > MAX_PIECE {
+        return None;
+    }
+    let (before, offset) = match before {
+        [before @ .., 0x48, 0x83, 0xc0, offset @ 0..=0x7f] => (before, usize::from(*offset)),
+        // A longer offset takes four bytes, and no flag needs more than two of them.
+        [before @ .., 0x48, 0x05, low, high, 0, 0] => {
+            (before, usize::from(u16::from_le_bytes([*low, *high])))
+        }
+        _ => (before, 0),
+    };
+    // The input is an array on the stack, or a pointer kept there, near or far.
+    let input = match before {
+        [.., 0x48, 0x8d | 0x8b, 0x45, _] => 4,
+        [.., 0x48, 0x8d | 0x8b, 0x85, _, _, _, _] => 7,
+        _ => return None,
+    };
+    let reach = i64::from(i32::from_le_bytes([a, b, c, d]));
+    Some((&before[before.len() - input..], offset, usize::from(length), reach, at as u64 + 7))
 }
 
 #[cfg(test)]

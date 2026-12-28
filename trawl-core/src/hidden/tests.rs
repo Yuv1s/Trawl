@@ -371,3 +371,116 @@ fn a_program_of_nothing_but_stores_does_not_take_long() {
     assert!(built(&program(&values, 1)).is_empty());
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
+
+/// A 64-bit ELF file whose code compares each piece with what is at an offset in its input. The
+/// second segment holds the pieces and is loaded 0x1000 further on than it lies in the file.
+fn checker(functions: &[&[(u8, &str)]], input: &[u8]) -> Vec<u8> {
+    const CODE: usize = 64 + 2 * 56;
+    const TEXT: usize = 0x2000;
+    let mut file = b"\x7fELF\x02\x01\x01".to_vec();
+    file.resize(16, 0);
+    for half in [3u16, 0x3e] {
+        file.extend(half.to_le_bytes());
+    }
+    file.extend(1u32.to_le_bytes());
+    for word in [CODE as u64, 64, 0] {
+        file.extend(word.to_le_bytes());
+    }
+    file.extend(0u32.to_le_bytes());
+    for half in [64u16, 56, 2, 64, 0, 0] {
+        file.extend(half.to_le_bytes());
+    }
+    for (flags, offset, address) in [(5u32, 0u64, 0u64), (4, TEXT as u64, TEXT as u64 + 0x1000)] {
+        file.extend(1u32.to_le_bytes());
+        file.extend(flags.to_le_bytes());
+        for word in [offset, address, address, 0x2000, 0x2000, 0x1000] {
+            file.extend(word.to_le_bytes());
+        }
+    }
+    let mut text = Vec::new();
+    for function in functions {
+        file.extend([0x55, 0x48, 0x89, 0xe5]);
+        for (offset, piece) in *function {
+            file.extend(input);
+            match *offset {
+                0 => {}
+                near @ ..=0x7f => file.extend([0x48, 0x83, 0xc0, near]),
+                far => file.extend([0x48, 0x05, far, 0, 0, 0]),
+            }
+            file.extend([0xba, piece.len() as u8, 0, 0, 0, 0x48, 0x8d, 0x0d]);
+            let reach = TEXT + 0x1000 + text.len() - (file.len() + 4);
+            file.extend((reach as i32).to_le_bytes());
+            text.extend(piece.bytes().chain([0]));
+        }
+    }
+    file.resize(TEXT, 0);
+    file.extend(text);
+    file.resize(TEXT + 0x2000, 0);
+    file
+}
+
+const PIECES: [(u8, &str); 4] = [(8, "in_t"), (17, "ght_order}"), (0, "flag{put"), (12, "he_ri")];
+const WHOLE: (&str, &str) = ("the pieces a program checks", "flag{putin_the_right_order}");
+
+#[test]
+fn a_flag_checked_in_pieces_is_put_in_order() {
+    for input in [
+        &[0x48, 0x8d, 0x45, 0xc0][..],
+        &[0x48, 0x8b, 0x45, 0xf8],
+        &[0x48, 0x8d, 0x85, 0x70, 0xff, 0xff, 0xff],
+    ] {
+        assert_eq!(built(&checker(&[&PIECES], input)), [(WHOLE.0, WHOLE.1.into())]);
+    }
+}
+
+#[test]
+fn a_piece_far_into_the_input_is_read() {
+    let pieces = [(120, "flag{far"), (128, "_along}")];
+    let found = built(&checker(&[&pieces], &[0x48, 0x8d, 0x45, 0xc0]));
+    assert_eq!(found, [(WHOLE.0, "flag{far_along}".into())]);
+}
+
+#[test]
+fn another_function_with_its_input_in_the_same_place_does_not_get_in_the_way() {
+    let other = [(0, "help"), (4, "less")];
+    let input = [0x48, 0x8d, 0x45, 0xc0];
+    for functions in [[&other[..], &PIECES[..]], [&PIECES[..], &other[..]]] {
+        assert_eq!(built(&checker(&functions, &input)), [(WHOLE.0, WHOLE.1.into())]);
+    }
+}
+
+#[test]
+fn pieces_that_do_not_meet_or_hold_no_flag_are_left() {
+    let input = [0x48, 0x8d, 0x45, 0xc0];
+    assert_eq!(built(&checker(&[&[(0, "flag{put"), (9, "in_order}")]], &input)), []);
+    assert_eq!(built(&checker(&[&[(0, "--verbose"), (9, "=always")]], &input)), []);
+    assert_eq!(built(&checker(&[&[(0, "flag{whole_already}")]], &input)), []);
+}
+
+#[test]
+fn a_checker_cut_short_anywhere_is_read_safely() {
+    let file = checker(&[&PIECES], &[0x48, 0x8d, 0x45, 0xc0]);
+    for end in (0..0x200).chain(0x1ff0..0x2040) {
+        read(&file[..end]);
+    }
+}
+
+#[test]
+fn a_program_of_nothing_but_comparisons_does_not_take_long() {
+    let one = checker(&[&[(8, "flag")]], &[0x48, 0x8d, 0x45, 0xc0]);
+    let code = &one[64 + 2 * 56..][..4 + 4 + 4 + 5 + 7];
+    let mut file = one[..64].to_vec();
+    file[56..58].copy_from_slice(&4096u16.to_le_bytes());
+    for _ in 0..4096 {
+        file.extend(&one[64..64 + 56]);
+    }
+    file.extend(code.repeat(200_000));
+    // Only the last segment holds the code, so every one of them is asked for each address.
+    let last = 64 + 4095 * 56;
+    let size = (file.len() as u64).to_le_bytes();
+    file[last + 32..last + 40].copy_from_slice(&size);
+    file[last + 40..last + 48].copy_from_slice(&size);
+    let started = std::time::Instant::now();
+    assert!(built(&file).is_empty());
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
