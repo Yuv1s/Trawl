@@ -661,11 +661,47 @@ function leadingText(bytes: Uint8Array): Uint8Array {
 /** Text longer than this is prose. */
 const CIPHER_TEXT = 1 << 16;
 const ENCODED_RUNS = 16;
+/** Longest text, and how many in a file, the ciphers that need no key are tried on. Each takes
+ *  seconds. */
+const SOLVE_TEXT = 1 << 13;
+const SOLVES = 3;
+/** The ciphers `peel_encodings` can break without a key, and what to call each. */
+const SOLVED = [
+	['vigenere', 'Vigenère'],
+	['affine', 'affine cipher'],
+	['hill', 'Hill cipher'],
+	['transposition', 'transposition'],
+	['substitution', 'substitution']
+] as const;
 
 /** Whether a text has a flag's braces, or a run long enough to be an encoded cipher. */
 function maybeCipher(text: string): boolean {
 	const brace = text.indexOf('{');
 	return (brace >= 0 && text.includes('}', brace)) || /[A-Za-z0-9+/=_-]{16}/.test(text);
+}
+
+/** Text in any script, which `looksLikeText` turns down for not being ASCII. */
+function isForeignText(bytes: Uint8Array): boolean {
+	if (bytes.length > SOLVE_TEXT) return false;
+	try {
+		const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		return /\p{L}/u.test(text) && !/[^\P{Cc}\t\r\n]/u.test(text);
+	} catch {
+		return false;
+	}
+}
+
+/** Whether a word shaped like a flag's tag, but not one, stands before a flag's braces. */
+function holdsLockedFlag(text: string, flagTags: string): boolean {
+	const tags = flagTags.toLowerCase().split(',');
+	const shape = (word: string) => word.replace(/\p{L}/gu, 'a');
+	const shapes = new Set(tags.map(shape));
+	// A backslash makes it a LaTeX command.
+	const words = text.matchAll(/(?<![\p{L}\d_\\])([\p{L}\d_]{2,20})\{[^\s{}:;]{4,}\}/gu);
+	return [...words].some(([, word]) => {
+		const lower = word.toLowerCase();
+		return !tags.includes(lower) && shapes.has(shape(lower));
+	});
 }
 
 function decodeRun(run: string): Uint8Array {
@@ -837,6 +873,7 @@ class Walk {
 	private readonly locks: Lock[] = [];
 	private ciphers = 0;
 	private covers = 0;
+	private solves = 0;
 	private entryLocks = 0;
 	private unlockTime = 0;
 	private factorTime = 0;
@@ -1441,6 +1478,7 @@ class Walk {
 
 		let made: { name: string; detector: string; bytes: Uint8Array; flags: string[] };
 		let rotated = false;
+		let solvedLetters = false;
 		const rsa =
 			looksLikeRsa(item.text) && rsaSized(item.text)
 				? attack(item.text).recovered.find((found) => found.message !== undefined)
@@ -1467,15 +1505,19 @@ class Walk {
 			made = { name: `${item.name}: ${how}`, detector: how, bytes: product, flags: [] };
 		} else {
 			const { steps, bytes } = await unwrapText(item.bytes, flagTags);
-			if (steps.length === 0) return;
-			rotated = steps.every((step) => step.encoding.startsWith('ROT'));
-			const chain = steps.map((step) => step.encoding).join(' → ');
-			const final = JSON.parse(peel_encodings_for_tags(bytes, flagTags)) as PeelResult;
+			const solved = steps.length === 0 ? this.solve(item) : null;
+			if (steps.length === 0 && !solved) return;
+			rotated = !solved && steps.every((step) => step.encoding.startsWith('ROT'));
+			solvedLetters = solved?.cipher === 'substitution';
+			const chain = solved?.cipher ?? steps.map((step) => step.encoding).join(' → ');
+			const final = solved
+				? null
+				: (JSON.parse(peel_encodings_for_tags(bytes, flagTags)) as PeelResult);
 			made = {
 				name: `${item.name}: ${chain}`,
 				detector: `Mantis: ${chain}`,
-				bytes,
-				flags: final.xor.flatMap((candidate) => candidate.flags)
+				bytes: solved?.bytes ?? bytes,
+				flags: final?.xor.flatMap((candidate) => candidate.flags) ?? []
 			};
 		}
 
@@ -1496,10 +1538,29 @@ class Walk {
 			open: () => ({ bytes, damage: null }),
 			mantis: {
 				detector: made.detector,
-				reason: item.name,
+				reason: solvedLetters ? `${item.name}, where a rare letter can still be wrong` : item.name,
 				flags
 			}
 		});
+	}
+
+	/** A cipher worked out from the text alone. Only a flag in what it reads proves it right. */
+	private solve({ text, bytes }: ProbeItem): { cipher: string; bytes: Uint8Array } | null {
+		if (this.solves >= SOLVES || bytes.length > SOLVE_TEXT) return null;
+		if (!holdsLockedFlag(text, this.flagTags)) return null;
+		if (performance.now() > this.deadline - CIPHER_TIME) {
+			this.probesSkipped += 1;
+			this.capped = true;
+			this.clockRanOut = true;
+			return null;
+		}
+		this.solves += 1;
+		const read = JSON.parse(peel_encodings_for_tags(bytes, this.flagTags)) as PeelResult;
+		for (const [kind, cipher] of SOLVED) {
+			const plain = Uint8Array.from(read[kind]?.plaintext ?? '', (char) => char.charCodeAt(0));
+			if (scanFlags(plain, this.flagTags).flags.length > 0) return { cipher, bytes: plain };
+		}
+		return null;
 	}
 
 	/** Where an entry's bytes come from: what the root's pass kept, or a fresh read. */
@@ -1657,7 +1718,7 @@ class Walk {
 		this.loose = [];
 		const embedded = survey.magic.filter((hit) => hit.embedded && canRecurse(hit.label));
 		const strings: [string, string | Uint8Array][] = [];
-		if (probing && looksLikeText(bytes)) strings.push(['text', bytes]);
+		if (probing && (looksLikeText(bytes) || isForeignText(bytes))) strings.push(['text', bytes]);
 		else if (probing && STREAM_SOURCES.includes(parent.source)) {
 			// A message hidden in pixels or samples runs on into whatever the cover held.
 			strings.push(['text it starts with', leadingText(bytes)]);

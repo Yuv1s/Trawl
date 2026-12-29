@@ -558,6 +558,25 @@ thursday of every month, though the archivist asks that nobody bring a pen.";
 
     let found = reading.substitution.expect("the substitution was missed");
     assert_eq!(found.plaintext, message.to_vec());
+
+    // The same ciphertext in Greek letters, which has 24 of them and this message uses 23.
+    let greek: Vec<char> = ('α'..='ω').filter(|&c| c != 'ς').collect();
+    let mut used: Vec<u8> = message.iter().filter(|b| b.is_ascii_alphabetic()).copied().collect();
+    used.sort_unstable();
+    used.dedup();
+    let written: String = message
+        .iter()
+        .map(|b| match used.iter().position(|u| u == b) {
+            Some(at) => greek[(at * 7 + 3) % greek.len()],
+            None => char::from(*b),
+        })
+        .collect();
+    let found = read(written.as_bytes())
+        .substitution
+        .expect("the Greek substitution was missed");
+    assert_eq!(found.plaintext, message.to_vec());
+    assert_eq!(found.alphabet.chars().count(), used.len());
+    assert_eq!(found.key.len(), used.len());
 }
 
 #[test]
@@ -619,7 +638,7 @@ fn probe_bars() {
     for (label, text) in &inputs {
         let a = affine::solve(text).map_or(0.0, |c| c.score);
         let t = transposition::solve(text).map_or(0.0, |c| c.score);
-        let u = substitution::solve(text).map_or(0.0, |c| c.score);
+        let u = substitution::solve(text, &[]).map_or(0.0, |c| c.score);
         println!(
             "{label:<14} {:>8.3} {a:>8.3} {t:>8.3} {u:>8.3}",
             plainness(text)

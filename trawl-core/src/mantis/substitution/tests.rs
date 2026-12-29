@@ -65,7 +65,7 @@ fn keeps_case_and_punctuation() {
 
 #[test]
 fn recovers_the_plaintext() {
-    let found = solve(&encipher(PROSE, &KEY)).expect("nothing came back");
+    let found = solve(&encipher(PROSE, &KEY), &[]).expect("nothing came back");
 
     assert_eq!(
         String::from_utf8_lossy(&found.plaintext),
@@ -81,7 +81,7 @@ fn recovers_the_plaintext() {
 #[test]
 fn reports_a_key_that_reproduces_its_own_answer() {
     let cipher = encipher(PROSE, &KEY);
-    let found = solve(&cipher).expect("nothing came back");
+    let found = solve(&cipher, &[]).expect("nothing came back");
 
     let key: [u8; 26] = core::array::from_fn(|i| found.key[i] - b'a');
     assert_eq!(decipher(&cipher, &key), found.plaintext);
@@ -89,8 +89,8 @@ fn reports_a_key_that_reproduces_its_own_answer() {
 
 #[test]
 fn declines_text_too_short_to_judge() {
-    assert_eq!(solve(b"attack at dawn"), None);
-    assert_eq!(solve(b""), None);
+    assert_eq!(solve(b"attack at dawn", &[]), None);
+    assert_eq!(solve(b"", &[]), None);
 }
 
 #[test]
@@ -98,14 +98,14 @@ fn declines_random_letters() {
     // The failure that matters. Some key always wins, so a solver without a bar
     // reports a confident reading of nothing at all.
     for seed in 0..8 {
-        assert_eq!(solve(&noise(400, seed)), None, "seed {seed} got a reading");
+        assert_eq!(solve(&noise(400, seed), &[]), None, "seed {seed} got a reading");
     }
 }
 
 #[test]
 fn declines_noise_at_the_shortest_length_it_accepts() {
     for seed in 0..8 {
-        assert_eq!(solve(&noise(MIN_LETTERS, seed)), None, "seed {seed}");
+        assert_eq!(solve(&noise(MIN_LETTERS, seed), &[]), None, "seed {seed}");
     }
 }
 
@@ -113,7 +113,7 @@ fn declines_noise_at_the_shortest_length_it_accepts() {
 fn is_reproducible() {
     let cipher = encipher(PROSE, &KEY);
 
-    assert_eq!(solve(&cipher), solve(&cipher));
+    assert_eq!(solve(&cipher, &[]), solve(&cipher, &[]));
 }
 
 /// Where [`MIN_LETTERS`] and [`MIN_SCORE`] come from.
@@ -133,7 +133,7 @@ fn a_long_paste_climbs_on_its_opening_and_deciphers_all_of_it() {
     let hidden = encipher(&clean, &key);
 
     let started = std::time::Instant::now();
-    let found = solve(&hidden).expect("a text this long has to solve");
+    let found = solve(&hidden, &[]).expect("a text this long has to solve");
     assert_eq!(found.plaintext, clean);
     assert!(started.elapsed().as_secs() < 20, "took {:?}", started.elapsed());
 }
@@ -253,5 +253,31 @@ fn a_swap_is_scored_by_the_trigrams_it_touches() {
             assert!(weight_under(&cipher, &key) <= score, "swapping {a} and {b} still helps");
             key.swap(a, b);
         }
+    }
+}
+
+#[test]
+fn words_settle_the_letters_that_runs_of_three_cannot() {
+    let cipher = encipher(PROSE, &KEY);
+    let at = |plain: u8| KEY.iter().position(|&letter| letter == plain - b'a').unwrap();
+    let (b, k, m) = (at(b'b'), at(b'k'), at(b'm'));
+
+    let mut turned = KEY;
+    turned.swap(k, m);
+    turned.swap(m, b);
+    spell(&cipher, &[], &mut turned);
+    assert_eq!(decipher(&cipher, &turned), PROSE);
+
+    let mut right = KEY;
+    spell(&cipher, &[], &mut right);
+    assert_eq!(decipher(&cipher, &right), PROSE);
+}
+
+#[test]
+fn a_flag_tag_settles_a_letter_seen_nowhere_else() {
+    for tag in ["tjctf", "n00bz"] {
+        let clean = [PROSE, b" ", tag.as_bytes(), b"{the_map_is_older_than_the_hall}"].concat();
+        let found = solve(&encipher(&clean, &KEY), &[tag.to_uppercase()]).expect("nothing came back");
+        assert_eq!(String::from_utf8_lossy(&found.plaintext), String::from_utf8_lossy(&clean));
     }
 }

@@ -187,7 +187,11 @@ or on your own machine for Remora's scanner.
       rows per column to say anything at all, and below that it says nothing
       and does not guess
 - [x] Simple substitution, solved by climbing and not by counting, against a
-      trigram census of English measured from a corpus and committed as text
+      trigram census of English measured from a corpus and committed as text.
+      The ciphertext can be in another alphabet, such as Greek
+- [x] The ciphers that need no key, tried on dropped text files too, when the
+      file holds an enciphered flag's shape. What they read counts only when
+      there is a flag in it
 - [x] A letter frequency table, with the index of coincidence and every repeated
       pair and triple, for when no attack fires and the shape is the answer
 - [x] A list of keys worked out of the text when you have none. Each is what

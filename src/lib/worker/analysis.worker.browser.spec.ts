@@ -1246,6 +1246,61 @@ describe('a file built to get in the way', () => {
 			expect(allFindings(response.nested?.roots ?? [])).toContain('flag{in_code}');
 		});
 
+		describe('with a cipher that needs no key', () => {
+			const LETTER =
+				'the harbour office keeps its spare keys behind the old map on the north wall. ask the ' +
+				'night guard to let you in after ten, and bring back whatever you borrow before the ' +
+				'morning boats arrive. the word for the gate this week is flag{lanterns_over_the_quay} ' +
+				'and it changes again on friday, so do not write it down anywhere.';
+			/** Every letter swapped for the one `step` times as far along `alphabet`. */
+			const swapped = (alphabet: string, step: number, letter = LETTER) =>
+				letter.replace(
+					/[a-z]/g,
+					(char) => alphabet[((char.charCodeAt(0) - 97) * step + 5) % alphabet.length]
+				);
+
+			it.each([
+				['Latin', 'qwertyuiopasdfghjklzxcvbnm'],
+				['Cyrillic', 'абвгдежзийклмнопрстуфхцчшщ']
+			])(
+				'reads a dropped substitution cipher in %s letters',
+				{ timeout: 40_000 },
+				async (...[, alphabet]) => {
+					const { nested } = await analyse(new TextEncoder().encode(swapped(alphabet, 7)));
+
+					const [read] = nested!.roots;
+					expect(read).toMatchObject({ source: 'mantis', name: 'text: substitution' });
+					expect(read.findings.map((finding) => finding.text)).toEqual([
+						'flag{lanterns_over_the_quay}'
+					]);
+					expect(read.findings[0].reason).toContain('a rare letter can still be wrong');
+				}
+			);
+
+			it(
+				'reads a tag with digits, past LaTeX that only looks like one',
+				{ timeout: 40_000 },
+				async () => {
+					const latex = (name: string) => ascii(`\\emph{lanterns} on the quay, ${name}`);
+					const letter = swapped('qwertyuiopasdfghjklzxcvbnm', 7, LETTER.replace('flag', 'n00bz'));
+					const { nested } = await analyse(
+						zipFile([
+							...['a.tex', 'b.tex', 'c.tex'].map((name) => ({ name, data: latex(name) })),
+							{ name: 'letter.txt', data: ascii(letter) }
+						]),
+						'flag,n00bz'
+					);
+					expect(allFindings(nested!.roots)).toContain('n00bz{lanterns_over_the_quay}');
+				}
+			);
+
+			it('says nothing about one with no flag in it', { timeout: 40_000 }, async () => {
+				const text = swapped('qwertyuiopasdfghjklzxcvbnm', 7);
+				const { nested } = await analyse(ascii(text), 'nope');
+				expect(nested?.roots ?? []).toEqual([]);
+			});
+		});
+
 		describe('with every bit moved along', () => {
 			/** The file with `bits` ones put in front of it. */
 			const late = (file: Uint8Array, bits: number) =>

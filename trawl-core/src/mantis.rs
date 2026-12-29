@@ -854,7 +854,7 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Reading {
     // worth showing: the smaller key is the better explanation.
     let substitution = affine
         .is_none()
-        .then(|| substitution::solve(inner))
+        .then(|| substitution::solve(inner, tags))
         .flatten();
 
     // Last resort, and only a resort. Everything above reports a conclusion; if
@@ -1094,6 +1094,8 @@ pub fn json_for_tags(data: &[u8], tags: &[String]) -> String {
     match &reading.substitution {
         Some(found) => {
             out.push_str(":{");
+            push_field(&mut out, "alphabet", &found.alphabet);
+            out.push(',');
             push_field(&mut out, "key", &crate::json::latin1(&found.key));
             out.push(',');
             push_string(&mut out, "score");

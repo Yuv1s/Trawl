@@ -791,8 +791,9 @@ export type TranspositionBreak = {
 	plaintext: string;
 };
 
-/** A recovered substitution key: the plaintext letter for each of A to Z. */
+/** A recovered substitution key: the plaintext letter for each letter of the cipher's alphabet. */
 export type SubstitutionBreak = {
+	alphabet: string;
 	key: string;
 	score: number;
 	plaintext: string;

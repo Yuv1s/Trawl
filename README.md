@@ -89,7 +89,10 @@ around a rotation, unwound until something readable comes out, inflating gzip or
 zlib along the way. It also reads messages the text hides in zero-width characters,
 Unicode tags or spaces at the ends of lines. If what's underneath is encrypted, it attacks it with XOR,
 Caesar, Vigenère, affine, 2x2 Hill, rail fence, columnar transposition and simple
-substitution, each recovering its own key without asking you for one. It also names
+substitution, each recovering its own key without asking you for one. A short text file
+that holds what looks like an enciphered flag gets the Vigenère, affine, Hill,
+transposition and substitution attacks too, and a substitution can be written in another
+alphabet, such as Greek. It also names
 hash formats, reads Bacon and Polybius, runs Brainfuck and goes after badly built
 RSA keys. A file that is one number, a flag's two halves multiplied together, is taken
 apart when its factors are small enough. When nothing fires it lays out every rotation

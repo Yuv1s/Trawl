@@ -605,13 +605,14 @@
 					<p class="clear">
 						The whole alphabet was replaced. There are too many keys to try, so Mantis climbs
 						towards the answer: swap two letters, keep the swap if the text reads better, repeat.
-						Below about 200 letters the answer comes back readable with a few letters still wrong.
+						Common words settle what is left, though a rare letter or two can still be wrong in a
+						short text.
 					</p>
 
 					<dl class="alphabet">
 						<div>
 							<dt class="label">Cipher</dt>
-							<dd class="mono">abcdefghijklmnopqrstuvwxyz</dd>
+							<dd class="mono"><bdo dir="ltr">{peel.substitution.alphabet}</bdo></dd>
 						</div>
 						<div>
 							<dt class="label">Plain</dt>

@@ -19,6 +19,8 @@
 //! tells them apart, which is why this module is the one that needed the trigram
 //! census, and why it arrives after everything that did not.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
 use super::{ENGLISH, Rng, ngram};
 
 /// Ciphertext letters as numbers, nought for A. Case and punctuation carry no
@@ -138,6 +140,84 @@ fn climb(cipher: &[u8], touched: &[Vec<[u8; 3]>], key: &mut [u8; 26]) -> u32 {
     }
 }
 
+/// Common English words, one to a line.
+static WORDS: &str = include_str!("substitution/words.txt");
+
+/// What a letter in a common word adds to a key's trigram weight.
+///
+/// Enough to settle a close call and no more: a wrong key that read 36 fewer letters of common
+/// words was ahead by 25. It takes exact recoveries of 149 letters from 2 in 10 to 10.
+const WORD_LETTER: u32 = 60;
+
+/// Swaps two or three letters of a nearly right key where that spells more common words.
+///
+/// The climb reads letters alone, and in a short text a few rare ones can score better the wrong
+/// way round: "did you mnow", with K, M and B each standing for the next. Only the spaces say
+/// that is no word.
+fn spell(data: &[u8], tags: &[String], key: &mut [u8; 26]) {
+    let tags: Vec<String> = tags.iter().map(|tag| tag.to_ascii_lowercase()).collect();
+    // The tag of a flag can hold the only Z or J in the text.
+    let tags = tags.iter().flat_map(|tag| tag.split(|c: char| !c.is_ascii_alphabetic()));
+    let known: HashSet<&[u8]> = WORDS.lines().chain(tags).map(str::as_bytes).collect();
+    let mut left = MAX_CLIMBED;
+    let words: Vec<(Vec<u8>, u32)> = data
+        .split(|b| !b.is_ascii_alphabetic())
+        .filter(|word| word.len() > 1)
+        .map_while(|word| {
+            left = left.checked_sub(word.len())?;
+            Some(indices(word))
+        })
+        .map(|word| {
+            let holds = word.iter().fold(0, |set, letter| set | 1 << letter);
+            (word, holds)
+        })
+        .collect();
+    // Letters in common words, among the words a change to the letters of `changed` can touch.
+    let spelled = |key: &[u8; 26], changed: u32| -> u32 {
+        let mut plain = Vec::new();
+        words
+            .iter()
+            .filter(|(word, holds)| {
+                plain.clear();
+                holds & changed != 0 && {
+                    plain.extend(word.iter().map(|&letter| b'a' + key[letter as usize]));
+                    known.contains(plain.as_slice())
+                }
+            })
+            .map(|(word, _)| word.len() as u32)
+            .sum()
+    };
+
+    let cipher = indices(data);
+    let cipher = &cipher[..cipher.len().min(MAX_CLIMBED)];
+    let mut weight = weight_under(cipher, key);
+    let mut improved = true;
+    while improved {
+        improved = false;
+        for a in 0..26 {
+            for b in a + 1..26 {
+                // Every c but a and b gives each turn of three letters, and c = a the plain swap.
+                for c in (a..26).filter(|&c| c != b) {
+                    let changed = 1 << a | 1 << b | 1 << c;
+                    let before = weight + spelled(key, changed) * WORD_LETTER;
+                    let was = *key;
+                    key.swap(a, b);
+                    if c != a {
+                        key.swap(b, c);
+                    }
+                    let turned = weight_under(cipher, key);
+                    if turned + spelled(key, changed) * WORD_LETTER > before {
+                        weight = turned;
+                        improved = true;
+                    } else {
+                        *key = was;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Applies a key, putting case and punctuation back.
 pub fn decipher(data: &[u8], key: &[u8; 26]) -> Vec<u8> {
     data.iter()
@@ -167,7 +247,9 @@ pub fn encipher(data: &[u8], key: &[u8; 26]) -> Vec<u8> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
-    /// Plaintext letter for each ciphertext letter, A through Z.
+    /// The letters the ciphertext is written in, in order. A through Z unless it uses others.
+    pub alphabet: String,
+    /// Plaintext letter for each letter of `alphabet`.
     pub key: Vec<u8>,
     pub plaintext: Vec<u8>,
     pub score: f32,
@@ -216,8 +298,8 @@ const RESTARTS: usize = 100;
 /// and 0.10 clear of the prose above.
 ///
 /// Clearing this is not a promise of the exact key. Between here and about 200
-/// letters the answer comes back readable with a handful of letters still
-/// swapped, which [`RESTARTS`] measures and cannot fix.
+/// letters the climb comes back readable with a handful of letters still
+/// swapped, which [`RESTARTS`] measures and [`spell`] mostly puts right.
 const MIN_LETTERS: usize = 150;
 
 /// Most letters a climb reads.
@@ -260,7 +342,43 @@ const MIN_SCORE: f32 = 0.80;
 /// itself and gets reported as a break.
 const MIN_GAIN: f32 = 0.1;
 
-pub fn solve(data: &[u8]) -> Option<Candidate> {
+/// A text in another script, Greek say, with its letters renamed from A on, and those letters.
+fn renamed(data: &[u8]) -> Option<(Vec<u8>, String)> {
+    let text = std::str::from_utf8(data).ok()?;
+    let lower = |letter: char| letter.to_lowercase().next().unwrap_or(letter);
+    let mut letters = BTreeSet::new();
+    for letter in text.chars().filter(|c| c.is_alphabetic()) {
+        letters.insert(lower(letter));
+        if letter.is_ascii() || letters.len() > 26 {
+            return None;
+        }
+    }
+    if letters.is_empty() {
+        return None;
+    }
+
+    let names: BTreeMap<char, char> = letters.iter().copied().zip('a'..='z').collect();
+    let latin: String = text
+        .chars()
+        .map(|c| match names.get(&lower(c)) {
+            Some(name) if c.is_uppercase() => name.to_ascii_uppercase(),
+            Some(&name) => name,
+            None => c,
+        })
+        .collect();
+    Some((latin.into_bytes(), letters.into_iter().collect()))
+}
+
+pub fn solve(data: &[u8], tags: &[String]) -> Option<Candidate> {
+    let Some((latin, alphabet)) = renamed(data) else {
+        return solve_latin(data, tags);
+    };
+    let mut found = solve_latin(&latin, tags)?;
+    found.key.truncate(alphabet.chars().count());
+    Some(Candidate { alphabet, ..found })
+}
+
+fn solve_latin(data: &[u8], tags: &[String]) -> Option<Candidate> {
     let cipher = indices(data);
     if cipher.len() < MIN_LETTERS {
         return None;
@@ -285,10 +403,12 @@ pub fn solve(data: &[u8]) -> Option<Candidate> {
         }
     }
 
+    spell(data, tags, &mut best);
     let plaintext = decipher(data, &best);
     let score = ngram::fitness(&plaintext);
 
     (score >= MIN_SCORE && score >= before + MIN_GAIN).then(|| Candidate {
+        alphabet: ('a'..='z').collect(),
         key: best.iter().map(|&letter| b'a' + letter).collect(),
         plaintext,
         score,
