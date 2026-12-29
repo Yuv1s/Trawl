@@ -567,7 +567,7 @@ pub fn uuencode(data: &[u8]) -> Option<Vec<u8>> {
     (lines > 0 && !out.is_empty()).then_some(out)
 }
 
-const MORSE: [(&str, u8); 36] = [
+const MORSE: [(&str, u8); 54] = [
     (".-", b'A'),
     ("-...", b'B'),
     ("-.-.", b'C'),
@@ -604,7 +604,29 @@ const MORSE: [(&str, u8); 36] = [
     ("--...", b'7'),
     ("---..", b'8'),
     ("----.", b'9'),
+    (".-.-.-", b'.'),
+    ("--..--", b','),
+    ("..--..", b'?'),
+    (".----.", b'\''),
+    ("-.-.--", b'!'),
+    ("-..-.", b'/'),
+    ("-.--.", b'('),
+    ("-.--.-", b')'),
+    (".-...", b'&'),
+    ("---...", b':'),
+    ("-.-.-.", b';'),
+    ("-...-", b'='),
+    (".-.-.", b'+'),
+    ("-....-", b'-'),
+    ("..--.-", b'_'),
+    (".-..-.", b'"'),
+    ("...-..-", b'$'),
+    (".--.-.", b'@'),
 ];
+
+pub fn morse_letter(code: &str) -> Option<u8> {
+    MORSE.iter().find(|(known, _)| *known == code).map(|(_, letter)| *letter)
+}
 
 /// Morse, with `/` or a double space between words.
 pub fn morse(data: &[u8]) -> Option<Vec<u8>> {
@@ -626,8 +648,7 @@ pub fn morse(data: &[u8]) -> Option<Vec<u8>> {
             out.push(b' ');
         }
         for letter in word.split_whitespace() {
-            let found = MORSE.iter().find(|(code, _)| *code == letter)?;
-            out.push(found.1);
+            out.push(morse_letter(letter)?);
         }
     }
 

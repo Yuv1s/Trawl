@@ -115,6 +115,15 @@ fn reads_morse_whose_beeps_are_cut_short() {
 }
 
 #[test]
+fn reads_punctuation_in_morse() {
+    let samples = stored(key(".-- .... -.-- ..--.- -. --- - ..--..", 8000, 700.0, 0.06, 0.0));
+    assert_eq!(morse_in(&samples, 8000).as_deref(), Some("WHY_NOT?"));
+
+    let marks_alone = stored(key(".-.-.- --..-- ..--..", 8000, 700.0, 0.06, 0.0));
+    assert_eq!(morse_in(&marks_alone, 8000), None);
+}
+
+#[test]
 fn reads_morse_laid_over_a_tune() {
     let beeps = key(KEYED, 22050, 750.0, 0.07, 0.0);
     let tune = tune(beeps.len(), 22050, 7);

@@ -171,6 +171,25 @@ fn decodes_morse() {
 }
 
 #[test]
+fn decodes_punctuation_in_morse() {
+    assert_eq!(
+        morse(b".-- .... -.-- ..--.. / -. --- - --..-- / ... --- ..--.- .. .-.-.-").unwrap(),
+        b"WHY? NOT, SO_I."
+    );
+    assert_eq!(
+        morse(
+            b".-.-.- --..-- ..--.. .----. -.-.-- -..-. -.--. -.--.- .-... \
+              ---... -.-.-. -...- .-.-. -....- ..--.- .-..-. ...-..- .--.-."
+        )
+        .unwrap(),
+        b".,?'!/()&:;=+-_\"$@"
+    );
+    for (at, (code, letter)) in MORSE.iter().enumerate() {
+        assert!(MORSE[..at].iter().all(|(c, l)| c != code && l != letter), "{code} is there twice");
+    }
+}
+
+#[test]
 fn every_codec_declines_ordinary_english() {
     // The whole design rests on this. A codec that accepts prose will turn a
     // solved answer back into noise on the next pass.

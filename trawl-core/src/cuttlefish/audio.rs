@@ -11,6 +11,7 @@
 
 use super::assess;
 use crate::bytes;
+use crate::mantis::encodings::morse_letter;
 use crate::spectrogram::fft;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,19 +157,6 @@ pub fn detect_dtmf(samples: &[i32], channels: usize, sample_rate: u32) -> Option
     })
 }
 
-fn morse_char(code: &str) -> Option<char> {
-    Some(match code {
-        ".-" => 'A', "-..." => 'B', "-.-." => 'C', "-.." => 'D', "." => 'E',
-        "..-." => 'F', "--." => 'G', "...." => 'H', ".." => 'I', ".---" => 'J',
-        "-.-" => 'K', ".-.." => 'L', "--" => 'M', "-." => 'N', "---" => 'O',
-        ".--." => 'P', "--.-" => 'Q', ".-." => 'R', "..." => 'S', "-" => 'T',
-        "..-" => 'U', "...-" => 'V', ".--" => 'W', "-..-" => 'X', "-.--" => 'Y',
-        "--.." => 'Z', ".----" => '1', "..---" => '2', "...--" => '3', "....-" => '4',
-        "....." => '5', "-...." => '6', "--..." => '7', "---.." => '8', "----." => '9',
-        "-----" => '0', _ => return None,
-    })
-}
-
 /// The level that best parts a low group from a high one, and how much of the spread
 /// that parting explains, from 0 to 1. This is Otsu's method.
 fn split(values: &[f64]) -> Option<(f64, f64)> {
@@ -285,10 +273,11 @@ fn read_keying(levels: &[f64]) -> Option<Keying> {
         if on {
             code.push(if units > 2.0 { '-' } else { '.' });
         } else if units > 2.0 {
-            let letter = morse_char(&code);
+            let letter = morse_letter(&code).map(char::from);
             read.decoded.push(letter.unwrap_or('?'));
             read.letters += 1;
-            read.valid += letter.is_some() as usize;
+            // Punctuation is read but proves nothing: long codes turn up in tunes by chance.
+            read.valid += letter.is_some_and(|c| c.is_ascii_alphanumeric()) as usize;
             code.clear();
             if units > 5.0 {
                 read.decoded.push(' ');
