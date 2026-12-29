@@ -38,6 +38,7 @@ import init, {
 	sqlite_database,
 	steghide_open,
 	sqlite_blob,
+	ntfs_entries,
 	tar_entries,
 	unpack_stream,
 	pcap_capture,
@@ -87,7 +88,7 @@ import { solveSet } from '$lib/analysis/rsa-set';
 import { usbTimeline } from '$lib/analysis/usb-timeline';
 import { isJpegError, isUdpStream, isUsbStream, isWavError } from './protocol';
 import { KEYS_KEPT, KeyPool, type Key, type Known } from './keys';
-import { PAIR_PIXELS } from './combine';
+import { joins, PAIR_PIXELS } from './combine';
 import { assertZlibHeader, boundedInflate, compressionOf, isGzip, SeenBytes } from './decompress';
 
 const ready = init();
@@ -1712,11 +1713,11 @@ class Walk {
 				this.offer(parent, origin, name, content, typeof content !== 'string') ?? []
 		);
 		const packed = survey.format !== null && PACKED_FORMATS.includes(survey.format);
-		const files: { name: string; offset: number; size: number }[] =
-			survey.format === 'tar archive' ? JSON.parse(tar_entries(bytes)) : [];
+		const files = storedIn(bytes, survey.format);
+		const spans = files.flatMap((file) => spansOf(file));
 		// A ZIP the tar holds is opened as one of its files, so its entries are not this file's too.
 		// Its directory counts from its own start, so where the ZIP ends says which file it is in.
-		const inFile = spansHolding(files.map(({ offset, size }) => [offset, offset + size]));
+		const inFile = spansHolding(spans);
 		const zipEnd = bytes.length - (zip?.trailing ?? 0) - 1;
 		const zipped = (zip?.entries ?? []).filter(
 			(entry) => !inFile(entry.undeclared ? entry.offset : zipEnd, 1)
@@ -1762,17 +1763,23 @@ class Walk {
 				open: () => this.unpack(bytes, survey.format!, parent.source === 'carved', read)
 			});
 		}
-		for (const { name, offset, size } of files) {
+		for (const file of files) {
 			entries.push({
 				...archived,
-				name: cut(name, NAME_LENGTH),
-				offset,
-				size,
+				name: cut(file.name, NAME_LENGTH),
+				offset: spansOf(file)[0]?.[0] ?? 0,
+				size: file.size,
+				refused: file.shut,
 				open: () => {
-					read.push([offset, offset + size]);
-					const held = bytes.subarray(offset, offset + size);
-					const damage = held.length < size ? 'the archive ends before this file does' : null;
-					return held.length > 0 ? { bytes: held, damage } : { status: 'error', reason: damage! };
+					const length = file.spans.reduce((sum, [, length]) => sum + length, 0);
+					if (length > RECURSION_AGGREGATE_LIMIT - this.expandedBytes) {
+						this.capped = true;
+						return { status: 'skipped', reason: BUDGET_SPENT };
+					}
+					for (const span of spansOf(file)) read.push(span);
+					const damage = length < file.size ? `the ${survey.format} holds only part of it` : null;
+					if (length === 0) return { status: 'error', reason: damage! };
+					return { bytes: gathered(bytes, file.spans, length), damage };
 				}
 			});
 		}
@@ -1784,7 +1791,7 @@ class Walk {
 		const headers = new Set(zipped.map((entry) => entry.offset));
 		const claimed = spansHolding([
 			...(packed ? [[0, bytes.length] as const] : []),
-			...files.map(({ offset, size }) => [offset, offset + size] as const),
+			...spans,
 			...zipped.flatMap((entry) =>
 				entry.dataOffset === null
 					? []
@@ -1826,6 +1833,57 @@ class Walk {
 		}
 		for (const item of later) this.queue.push(item);
 	}
+}
+
+/** A file held as it is, in one piece or several. A piece with no offset is all zeros. */
+type StoredFile = {
+	name: string;
+	size: number;
+	spans: [offset: number | null, length: number][];
+	shut?: string;
+};
+
+/** The files a tar or a disk image holds, with streams numbered in a row joined as one first. */
+function storedIn(bytes: Uint8Array, format: string | null): StoredFile[] {
+	if (format === 'tar archive') {
+		const files: { name: string; offset: number; size: number }[] = JSON.parse(tar_entries(bytes));
+		return files.map(({ name, offset, size }) => {
+			const held = Math.min(size, bytes.length - offset);
+			return { name, size, spans: held > 0 ? [[offset, held]] : [] };
+		});
+	}
+	if (format !== 'NTFS disk image') return [];
+	const files: (StoredFile & { stream: string })[] = JSON.parse(ntfs_entries(bytes));
+	const streams = files
+		// shortcut: the first 1,024 short names, as every number in each is tried; raise when missed.
+		.filter(({ stream, shut }) => /\d/.test(stream) && stream.length <= 32 && !shut)
+		.slice(0, 1024)
+		.map(({ stream, size, spans }) => ({ name: stream, place: '', size, spans }));
+	const joined = joins(streams).map((pieces) => ({
+		name: `${pieces[0].name} to ${pieces[pieces.length - 1].name}, joined`,
+		size: pieces.reduce((sum, { size }) => sum + size, 0),
+		spans: pieces.flatMap(({ spans }) => spans)
+	}));
+	return [...joined, ...files];
+}
+
+/** Where a file's pieces start and end. */
+function spansOf({ spans }: StoredFile): (readonly [number, number])[] {
+	return spans.flatMap(([offset, length]) =>
+		offset === null ? [] : [[offset, offset + length] as const]
+	);
+}
+
+function gathered(bytes: Uint8Array, spans: StoredFile['spans'], length: number): Uint8Array {
+	const [[offset]] = spans;
+	if (spans.length === 1 && offset !== null) return bytes.subarray(offset, offset + length);
+	const out = new Uint8Array(length);
+	let at = 0;
+	for (const [offset, length] of spans) {
+		if (offset !== null) out.set(bytes.subarray(offset, offset + length), at);
+		at += length;
+	}
+	return out;
 }
 
 type Swept = {

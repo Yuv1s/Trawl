@@ -573,7 +573,7 @@ const fn signature(
     }
 }
 
-const SIGNATURES: [Signature; 24] = [
+const SIGNATURES: [Signature; 25] = [
     signature(b"\x89PNG\r\n\x1a\n", "PNG image", always, Some(always)),
     signature(b"\xff\xd8\xff", "JPEG image", jpeg_opening, Some(jpeg_segment)),
     signature(b"GIF8", "GIF image", gif_version, Some(gif_version)),
@@ -601,6 +601,7 @@ const SIGNATURES: [Signature; 24] = [
     signature(b"\x0a\x0d\x0d\x0a", "packet capture", pcapng_order, None),
     // SQLite, so the header line names one before the database reader runs.
     signature(b"SQLite format 3\x00", "SQLite database", always, None),
+    signature(crate::ntfs::MAGIC, "NTFS disk image", crate::ntfs::is_volume, None),
 ];
 
 /// Names the format a byte run starts with, if any.

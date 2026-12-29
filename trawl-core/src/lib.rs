@@ -22,6 +22,7 @@ pub mod jpeg;
 pub mod json;
 pub mod key_trial;
 pub mod mantis;
+pub mod ntfs;
 pub mod pcap;
 pub mod pdf;
 pub mod pe;
@@ -247,6 +248,13 @@ pub fn unpack_stream(data: &[u8], format: &str, limit: usize) -> Vec<u8> {
 #[wasm_bindgen]
 pub fn tar_entries(data: &[u8]) -> String {
     tar::json(data)
+}
+
+/// The files in an NTFS disk image and their streams, as JSON: a name, a size and where the data
+/// is, in order.
+#[wasm_bindgen]
+pub fn ntfs_entries(data: &[u8]) -> String {
+    ntfs::json(data)
 }
 
 /// A PDF stream with its filter chain undone, packed like [`inflate_stream`].

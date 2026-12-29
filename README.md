@@ -64,6 +64,9 @@ their own software does and then looks at what that software skips:
   is anything that looks enciphered. Trawl doesn't guess passwords.
 - gzip, bzip2, xz and tar files are unpacked and every file in them is read too, however
   they are nested. RAR and 7-Zip files are recognised but not opened.
+- NTFS disk images are opened too, with their alternate data streams and the deleted files whose
+  record is still there. Streams numbered in a row are joined. Files that NTFS compressed or
+  encrypted are listed but not read.
 - PDFs are searched for every object, then compared with the cross-reference table,
   which shows up leftovers from an earlier revision. Compressed streams get inflated
   and scanned.

@@ -1934,6 +1934,106 @@ describe('a file built to get in the way', () => {
 		expect(allFindings(response.nested?.roots ?? [])).toContain(IN_TAR);
 	});
 
+	/** An NTFS image of files small enough to sit in their records. */
+	const diskImage = (
+		files: { name: string; stream?: string; data?: Uint8Array; stored?: Uint8Array }[],
+		after = new Uint8Array()
+	) => {
+		const utf16 = (text: string) => Uint8Array.from([...text].flatMap((c) => [c.charCodeAt(0), 0]));
+		const attribute = (kind: number, name: string, value: Uint8Array) => {
+			const start = 24 + 2 * name.length;
+			const out = new Uint8Array(Math.ceil((start + value.length) / 8) * 8);
+			out.set([kind, 0, 0, 0, out.length, out.length >> 8]);
+			out.set([name.length, 24], 9);
+			out.set([value.length, value.length >> 8, 0, 0, start], 16);
+			out.set(concat(utf16(name), value), 24);
+			return out;
+		};
+		const record = (...attributes: Uint8Array[]) => {
+			const out = new Uint8Array(1024);
+			out.set(ascii('FILE'));
+			out.set([56, 0, 1], 20);
+			out.set(concat(...attributes, new Uint8Array(4).fill(255)), 56);
+			return out;
+		};
+		const table = new Uint8Array(72);
+		table.set([0x80, 0, 0, 0, 72, 0, 0, 0, 1]);
+		table[32] = 64;
+		table.set([0x11, 2 * (16 + files.length), 2], 64);
+		const boot = new Uint8Array(1024);
+		boot.set([0xeb, 0x52, 0x90, ...ascii('NTFS    '), 0, 2, 1]);
+		boot.set([2], 48);
+		boot.set([0xf6], 64);
+		return concat(
+			boot,
+			record(table),
+			new Uint8Array(15 * 1024),
+			...files.map(({ name, stream = '', data = new Uint8Array(), stored }) => {
+				const named = new Uint8Array(66);
+				named[0] = 5;
+				named.set([name.length, 3], 64);
+				return record(
+					attribute(0x30, '', concat(named, utf16(name))),
+					stored ?? attribute(0x80, stream, data)
+				);
+			}),
+			after
+		);
+	};
+
+	it('opens a disk image, and joins the numbered streams hidden in its files', async () => {
+		const hex = [...ascii(REAL)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		const response = await analyse(
+			diskImage([
+				{ name: 'b.txt', stream: 'part1', data: ascii(hex.slice(9)) },
+				{ name: 'a.txt', stream: 'part0', data: ascii(hex.slice(0, 9)) },
+				{ name: 'a.txt', data: ascii('nothing to see') }
+			])
+		);
+
+		expect(response.survey.format).toBe('NTFS disk image');
+		const [joined, ...others] = response.nested?.roots ?? [];
+		expect(joined).toMatchObject({
+			name: 'part0 to part1, joined',
+			source: 'archive',
+			status: 'analysed',
+			size: hex.length
+		});
+		expect(others.map((child) => `${child.name} ${child.status}`)).toEqual([
+			'b.txt:part1 analysed',
+			'a.txt:part0 analysed',
+			'a.txt analysed'
+		]);
+		expect(allFindings([joined])).toContain(REAL);
+	});
+
+	it('puts a file a disk image keeps in pieces back together, up to where the image ends', async () => {
+		const stored = new Uint8Array(80);
+		stored.set([0x80, 0, 0, 0, 80, 0, 0, 0, 1]);
+		stored[32] = 64;
+		// Five clusters of 512 bytes, the last one cut short.
+		for (const at of [40, 48, 56]) stored.set([0, 10], at);
+		// The second cluster after the records, the first, a hole, and two past the end.
+		stored.set([0x11, 1, 37, 0x11, 1, 0xff, 0x01, 1, 0x11, 2, 64], 64);
+		const cluster = (text: string, at: number) => {
+			const out = new Uint8Array(512).fill(0x2e);
+			out.set(ascii(text), at);
+			return out;
+		};
+		const half = REAL.length >> 1;
+		const response = await analyse(
+			diskImage(
+				[{ name: 'a.txt', stored }],
+				concat(cluster(REAL.slice(half), 0), cluster(REAL.slice(0, half), 512 - half))
+			)
+		);
+
+		const [file] = response.nested?.roots ?? [];
+		expect(file).toMatchObject({ name: 'a.txt', status: 'analysed', size: 3 * 512 });
+		expect(file.damage).toBe('the NTFS disk image holds only part of it');
+		expect(allFindings([file])).toContain(REAL);
+	});
+
 	it('lists a ZIP held in a tar once, under the tar', async () => {
 		const zip = zipFile([{ name: 'flag.txt', data: ascii(REAL) }]);
 		const response = await analyse(tarFile('inner.zip', zip));

@@ -79,7 +79,7 @@ function grouped<T>(items: T[], keyOf: (item: T) => string): T[][] {
 }
 
 /** Files whose names differ in one number alone, that runs from 0 or 1 with no gap, in order. */
-export function joins(sources: Source[]): Source[][] {
+export function joins<T extends Pick<Source, 'name' | 'place'>>(sources: T[]): T[][] {
 	const numbered = sources.flatMap((source) => {
 		if (source.name.length > NAME_LENGTH) return [];
 		const folder = source.name.length - base(source.name).length;

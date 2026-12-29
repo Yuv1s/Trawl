@@ -1028,7 +1028,7 @@ export type NestedArtifact = {
 	 *  made of a string in it; `lsb`, `jpeg`, `palette` and `audio` are streams a sweep found;
 	 *  `hidden` is a message in a text's unseen characters; `steghide` is a file steghide
 	 *  hid in it; `shifted` is the whole file with its bits moved back; `code` is what a QR code or a
-	 *  barcode in a picture says; `archive` is a file in a tar, or
+	 *  barcode in a picture says; `archive` is a file in a tar or a disk image, or
 	 *  what a gzip, bzip2 or xz file unpacks to;
 	 *  `pdf`, `tcp`, `usb` and `sqlite` are a PDF stream, a TCP or UDP direction, what a USB device
 	 *  sent or typed, and a blob a reader held. */
