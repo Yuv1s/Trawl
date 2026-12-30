@@ -135,6 +135,8 @@ or on your own machine for Remora's scanner.
       a word, so a short decode is not eaten again as base64
 - [x] Brainfuck, run and not decoded: the program is the ciphertext and what it
       prints is the answer, on a bounded tape with a cap on steps and output
+- [x] JSFuck, on its own or inside a page: the values its six symbols make are
+      worked out, and the script they spell is shown and never run
 - [x] Caesar, solved without being given a shift: every shift tried, the
       readable one kept
 - [x] XOR key recovery, single byte and repeating key, with the key length

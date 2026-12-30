@@ -20,6 +20,7 @@ pub mod encodings;
 pub mod frequency;
 pub mod hashes;
 pub mod hill;
+pub mod jsfuck;
 pub mod keyed;
 pub mod ngram;
 pub mod playfair;
@@ -272,7 +273,7 @@ type Codec = (&'static str, fn(&[u8]) -> Option<Vec<u8>>, bool);
 /// alphabet is 58 of the 62 alphanumerics, so very nearly every alphanumeric
 /// string is valid base58 and decodes to something. Treating that as evidence
 /// lets it fire on an answer that was already correct and hand back noise.
-pub const CODECS: [Codec; 17] = [
+pub const CODECS: [Codec; 18] = [
     // Bacon and Polybius come first so the greedy unwrap tries them before hex
     // and decimal, which also accept their alphabets. Each one decodes only its
     // own shape, groups of two symbols or pairs of 1-to-5 digits, and declines
@@ -300,6 +301,7 @@ pub const CODECS: [Codec; 17] = [
     // Brainfuck is structural too: nothing but a program passes its density and
     // bracket checks, so a match is unambiguous.
     ("Brainfuck", encodings::brainfuck, true),
+    ("JSFuck", jsfuck::decode, true),
 ];
 
 /// A chain has to end up this much more readable than it started.

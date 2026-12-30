@@ -1351,6 +1351,40 @@ describe('a file built to get in the way', () => {
 				]);
 			});
 
+			it('reads the JSFuck in a page', { timeout: 40_000 }, async () => {
+				const digit = (n: number) => (n ? Array(n).fill('+!+[]').join('') : '+[]');
+				const letter = (char: string, words: [string, string][]) => {
+					const [value, word] = words.find(([, word]) => word.includes(char))!;
+					const [tens, ones] = [Math.floor(word.indexOf(char) / 10), word.indexOf(char) % 10];
+					return `(${value}+[])[+([${digit(tens)}]+[${digit(ones)}])]`;
+				};
+				const spell = (text: string, words: [string, string][]) =>
+					[...text].map((char) => letter(char, words)).join('+');
+				const words: [string, string][] = [
+					['![]', 'false'],
+					['!![]', 'true'],
+					['[][[]]', 'undefined']
+				];
+				words.push([`[][${spell('flat', words)}]`, 'function flat() { [native code] }']);
+				const program = spell('ductf{unfolded}', words);
+				const rules = `${'+'.repeat(200)}\n`.repeat(16);
+				const page = `${rules}<button onclick="${program}">Open</button> ${btoa(REAL)}`;
+				const { nested } = await analyse(ascii(page), 'flag,ductf');
+				expect(nested!.roots.map((root) => root.name)).toEqual([
+					'encoded text: JSFuck',
+					'encoded text: base64'
+				]);
+				expect(nested!.roots[0].findings.map((finding) => finding.text)).toEqual([
+					'ductf{unfolded}'
+				]);
+
+				const alone = await analyse(ascii(`${program};\n`));
+				expect(alone.nested!.roots.map((root) => root.name)).toEqual(['text: JSFuck']);
+
+				const ended = await analyse(ascii(`${btoa(REAL)};\n`));
+				expect(ended.nested!.roots.map((root) => root.name)).toEqual(['encoded text: base64']);
+			});
+
 			it('says nothing about one with no flag in it', { timeout: 40_000 }, async () => {
 				const text = swapped('qwertyuiopasdfghjklzxcvbnm', 7);
 				const { nested } = await analyse(ascii(text), 'nope');
@@ -1694,6 +1728,34 @@ describe('a file built to get in the way', () => {
 			expect(refused).toHaveLength(2);
 			expect(refused?.every((root) => root.name.startsWith('UDP '))).toBe(true);
 			expect(nested?.roots[0].name).toBe('TCP 10.0.0.1:4444 to 10.0.0.2:80');
+		});
+
+		it('reads what is encoded in a page a TCP connection carried', async () => {
+			const page = ascii(`HTTP/1.1 200 OK\r\n\r\n<p title="${btoa(REAL)}">Hello</p>`);
+			const flows = (payload: (port: number) => Uint8Array) =>
+				Array.from({ length: 17 }, (_, port) => {
+					const flow = captureOf([1, payload(port)]).slice(PCAP_HEADER.length);
+					flow[16 + 14 + 20 + 3] = port;
+					return flow;
+				});
+			const noisy = flows((port) => noise(900, port + 2));
+			for (const sent of [page, ascii(`${btoa(REAL)}\n`)]) {
+				const { nested } = await analyse(concat(captureOf([1, sent]), ...noisy));
+				const [stream] = nested!.roots;
+				expect(stream.name).toBe('TCP 10.0.0.1:4444 to 10.0.0.2:80');
+				expect(stream.children[0].findings.map((finding) => finding.text)).toEqual([REAL]);
+			}
+
+			const archive = zipFile([await packed('flag.txt', ascii(REAL))]);
+			const pages = flows((port) => ascii(`${btoa(`page number ${port}`)} `.repeat(40)));
+			const behind = await analyse(concat(captureOf([1, archive]), ...pages));
+			expect(behind.nested?.roots.find((root) => root.source === 'tcp')).toMatchObject({
+				name: 'TCP 10.0.0.1:4444 to 10.0.0.2:80',
+				format: 'ZIP'
+			});
+
+			const plain = await analyse(captureOf([1, ascii('GET /index.html HTTP/1.1\r\n\r\n')]));
+			expect(plain.nested?.roots ?? []).toEqual([]);
 		});
 
 		it('opens the ZIP a TCP connection carried, its segments out of order', async () => {

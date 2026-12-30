@@ -720,17 +720,23 @@ function decodeRun(run: string): Uint8Array {
 	}
 }
 
-/** Runs of base64 or hex inside a longer text, which Mantis can't see for the words around them.
- *  Only those that decode to something: its solvers take seconds over noise. */
+/** Runs of base64, hex or JSFuck inside a longer text, which Mantis can't see for the words around
+ *  them. Only base64 and hex that decode to something: its solvers take seconds over noise. */
 function encodedRuns(bytes: Uint8Array, flagTags: string): string[] {
 	const text = new TextDecoder('latin1').decode(bytes.subarray(0, PROBE_MAX));
 	const whole = text.trim();
-	const runs: string[] = [];
+	// JSFuck takes about this many symbols to call anything, and a ruled line has no brackets.
+	const program = whole.replace(/;$/, '');
+	const runs = [...text.matchAll(/[[\]()!+]{200,}/g)]
+		.map(([run]) => run)
+		.filter((run) => run !== program && run.includes('[') && run.includes('('))
+		.slice(0, ENCODED_RUNS);
 	for (const [run] of text.matchAll(/[A-Za-z0-9+/]{10,}={0,2}/g)) {
+		if (runs.length >= ENCODED_RUNS) break;
 		if (run.length < 12 || run === whole || /^\d+$/.test(run)) continue;
 		const inside = decodeRun(run);
 		if (!looksLikeText(inside) && formatOf(inside, flagTags) === null) continue;
-		if (runs.push(run) >= ENCODED_RUNS) break;
+		runs.push(run);
 	}
 	return runs;
 }
@@ -808,7 +814,9 @@ type Lead = {
 	name: string;
 	source: NestedArtifact['source'];
 	signature: boolean;
-	/** Followed only once every other lead has had its turn, unless it has a signature. */
+	/** Text with something encoded in it. */
+	encoded?: boolean;
+	/** Followed only once every other lead has had its turn, unless it has one of those. */
 	last?: boolean;
 	readable: number;
 	/** The whole file's length, for one a reader held: it gets a stream's room, not a sweep's. */
@@ -1639,7 +1647,8 @@ class Walk {
 
 	/**
 	 * The streams a file at `depth` leads to, extracted now, since what they come from is let go
-	 * before their turn. Signatures first, then the longest readable runs; past 16, listed only.
+	 * before their turn. Signatures first, then text with something encoded in it, then the longest
+	 * readable runs; past 16, listed only.
 	 * Each is charged as it is extracted, and cut to the file its signature bounds. One read
 	 * already, here or anywhere in the walk, is let go at once, so copies hold no room.
 	 */
@@ -1653,6 +1662,7 @@ class Walk {
 		const ranked = [...leads].sort(
 			(a, b) =>
 				Number(b.signature) - Number(a.signature) ||
+				Number(b.encoded ?? false) - Number(a.encoded ?? false) ||
 				Number(a.last ?? false) - Number(b.last ?? false) ||
 				b.readable - a.readable
 		);
@@ -2178,15 +2188,17 @@ async function browserPixels(bytes: Uint8Array): Promise<ImageData> {
 const KEY_NAMES =
 	/\[(?:(?:Ctrl|Alt|Win)\+[^\n]+?|Esc|Backspace|Caps Lock|F\d+|Print Screen|Insert|Home|Page Up|Page Down|Delete|End|Right|Left|Down|Up|key \d+)\]/g;
 
-/** Files the readers held whole where the JSON shows only a start: undone PDF streams, binary
- *  TCP and UDP directions, what USB devices sent, and blobs. Each is read again from the file when its turn comes. */
+/** Files the readers held whole where the JSON shows only a start: undone PDF streams, TCP and UDP
+ *  directions that are binary or hold encoded text, what USB devices sent, and blobs. Each is read again from the file when its turn comes. */
 function heldLeads(
 	bytes: Uint8Array,
 	pdf: PdfStructure | null,
 	sqlite: SqliteDatabase | null,
-	pcap: PcapCapture | null
+	pcap: PcapCapture | null,
+	flagTags: string
 ): Lead[] {
 	const leads: Lead[] = [];
+	const encoder = new TextEncoder();
 	for (const { number, stream } of pdf?.objects ?? []) {
 		if (!stream?.file) continue;
 		const { offset, length, filter } = stream;
@@ -2202,7 +2214,6 @@ function heldLeads(
 		});
 	}
 	for (const { device, text, keys } of pcap?.typed ?? []) {
-		const encoder = new TextEncoder();
 		if (text) leads.push(messageLead(`typed on ${device}`, 'usb', encoder.encode(text)));
 		if (!keys) continue;
 		// What was typed and then taken out. Broken at each named key, so a flag with a
@@ -2213,11 +2224,16 @@ function heldLeads(
 	for (const stream of pcap?.streams ?? []) {
 		const { src, dst, printable, embeddedFile, bytes: shown, carried } = stream;
 		const usb = isUsbStream(stream);
-		if (printable >= 0.85 && embeddedFile === null) continue;
+		// shortcut: looks at the start the JSON shows, read further when a challenge hides one deeper.
+		// The space keeps a stream that is one run from being passed over as the whole text.
+		const encoded =
+			printable >= 0.85 && encodedRuns(encoder.encode(`${stream.text} .`), flagTags).length > 0;
+		if (printable >= 0.85 && embeddedFile === null && !encoded) continue;
 		leads.push({
 			name: `${usb || isUdpStream(stream) ? '' : 'TCP '}${src} to ${dst}`,
 			source: usb ? 'usb' : 'tcp',
 			signature: embeddedFile !== null,
+			encoded,
 			// A call or a video is UDP too, and would leave no room for the rest.
 			last: isUdpStream(stream),
 			readable: carried ?? shown,
@@ -2505,7 +2521,7 @@ async function readNode(
 		const swept = { sweep, jpeg, paletteStego, audio };
 		streams = await walk.streams(depth, origin, [
 			...leadsOf(bytes, pixels.inflated, image, swept),
-			...heldLeads(bytes, pdf, sqlite, pcap),
+			...heldLeads(bytes, pdf, sqlite, pcap, flagTags),
 			...hiddenLeads(bytes),
 			...shiftedLeads(bytes, survey),
 			...codes
@@ -3067,7 +3083,7 @@ async function analyseRoot(
 		const swept = { sweep, jpeg, paletteStego, audio };
 		const streams = await walk.streams(0, '', [
 			...leadsOf(bytes, pixels.inflated, held.image, swept, samples),
-			...heldLeads(bytes, pdf, sqlite, pcap),
+			...heldLeads(bytes, pdf, sqlite, pcap, flagTags),
 			...hiddenLeads(bytes),
 			...shiftedLeads(bytes, survey),
 			...codes

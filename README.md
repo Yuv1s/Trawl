@@ -81,8 +81,9 @@ their own software does and then looks at what that software skips:
   sitting in the file's free space.
 - Packet captures, pcap and pcapng, are read for protocols, conversations and DNS
   questions, and what each side sent the other over TCP or UDP is put back together, so
-  a flag split across packets reads again. In a USB capture, what a keyboard typed is
-  written out and the path a mouse took is drawn.
+  a flag split across packets reads again and text encoded near the start of a
+  plain web page is decoded. In a USB capture, what a keyboard typed is written out and
+  the path a mouse took is drawn.
 
 Paste a string instead and Mantis, the cryptography half, takes over. It works out
 what the string has been through and undoes it layer by layer: base64 around hex
@@ -94,9 +95,10 @@ substitution, each recovering its own key without asking you for one. A short te
 that holds what looks like an enciphered flag gets the Vigenère, autokey, affine, Hill,
 transposition and substitution attacks too, and a substitution can be written in another
 alphabet, such as Greek. It also names
-hash formats, reads Bacon and Polybius, runs Brainfuck and goes after badly built
-RSA keys. When a script gives the text around a short secret and e is small, it can work
-out the few bytes that are missing. A file that is one number, a flag's two halves
+hash formats, reads Bacon and Polybius, runs Brainfuck, works out the script a JSFuck
+program spells without running it, and goes after badly built RSA keys. When a script
+gives the text around a short secret and e is small, it can work out the few bytes that
+are missing. A file that is one number, a flag's two halves
 multiplied together, is taken apart when its factors are small enough. When nothing fires it lays out every rotation
 it knows with the promising ones first, so you can finish by eye, and you can type in a
 key if you already have one. Mantis won't guess: an answer that is a token reads like nothing to a scorer,
