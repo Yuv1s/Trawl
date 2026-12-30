@@ -15,6 +15,7 @@
 //! person would read than what went into it.
 
 pub mod affine;
+pub mod autokey;
 pub mod encodings;
 pub mod frequency;
 pub mod hashes;
@@ -714,6 +715,8 @@ pub fn json_from_peel(peel: &Peel) -> String {
     out.push_str(":[],");
     push_string(&mut out, "vigenere");
     out.push_str(":null,");
+    push_string(&mut out, "autokey");
+    out.push_str(":null,");
     push_string(&mut out, "affine");
     out.push_str(":null,");
     push_string(&mut out, "hill");
@@ -752,6 +755,8 @@ pub struct Reading {
     pub hash: Option<hashes::Identified>,
     /// Set when the text turned out to be Vigenère.
     pub vigenere: Option<vigenere::Candidate>,
+    /// Set when a keyword and then the message itself shifted the letters.
+    pub autokey: Option<vigenere::Candidate>,
     /// Set when the text turned out to be affine, which includes Caesar.
     pub affine: Option<affine::Candidate>,
     /// Set when the text turned out to be a 2x2 Hill cipher.
@@ -785,6 +790,7 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Reading {
         xor: xor::Recovery::default(),
         hash: None,
         vigenere: None,
+        autokey: None,
         affine: None,
         hill: None,
         transposition: None,
@@ -845,6 +851,7 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Reading {
 
     // Each of these answers on its own evidence, against a bar measured in
     // `tests::probe_bars`, rather than on whether another attack came up empty.
+    let autokey = autokey::solve(inner);
     let affine = affine::solve(inner);
     let hill = hill::solve(inner);
     let transposition = transposition::solve(inner);
@@ -862,6 +869,7 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Reading {
     // over the readings themselves.
     let settled = xor.found()
         || vigenere.is_some()
+        || autokey.is_some()
         || affine.is_some()
         || hill.is_some()
         || transposition.is_some()
@@ -902,6 +910,7 @@ pub fn read_for_tags(data: &[u8], tags: &[String]) -> Reading {
         xor,
         hash: None,
         vigenere,
+        autokey,
         affine,
         hill,
         transposition,
@@ -979,25 +988,27 @@ pub fn json_for_tags(data: &[u8], tags: &[String]) -> String {
         out.push_str("]}");
     };
 
-    push_string(&mut out, "vigenere");
-    match &reading.vigenere {
-        Some(found) => {
-            out.push_str(":{");
-            push_field(&mut out, "key", &crate::json::latin1(&found.key));
-            out.push(',');
-            push_string(&mut out, "score");
-            out.push_str(&format!(":{:.3}", found.score));
-            out.push(',');
-            push_field(
-                &mut out,
-                "plaintext",
-                &crate::json::latin1(&found.plaintext),
-            );
-            out.push('}');
+    for (name, found) in [("vigenere", &reading.vigenere), ("autokey", &reading.autokey)] {
+        push_string(&mut out, name);
+        match found {
+            Some(found) => {
+                out.push_str(":{");
+                push_field(&mut out, "key", &crate::json::latin1(&found.key));
+                out.push(',');
+                push_string(&mut out, "score");
+                out.push_str(&format!(":{:.3}", found.score));
+                out.push(',');
+                push_field(
+                    &mut out,
+                    "plaintext",
+                    &crate::json::latin1(&found.plaintext),
+                );
+                out.push('}');
+            }
+            None => out.push_str(":null"),
         }
-        None => out.push_str(":null"),
+        out.push(',');
     }
-    out.push(',');
 
     push_string(&mut out, "affine");
     match &reading.affine {

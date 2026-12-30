@@ -261,7 +261,7 @@ const MAX_KEY: usize = 40;
 /// security               5.1    0.764   correct
 /// cryptography           3.6    0.516   wrong
 /// ```
-const MIN_SCORE: f32 = 0.65;
+pub(super) const MIN_SCORE: f32 = 0.65;
 
 /// What each extra key letter costs, when weighing two candidates.
 ///
@@ -285,7 +285,7 @@ const LENGTH_COST: f32 = 0.002;
 const MIN_LETTERS: usize = 30;
 
 /// Letters as numbers, nought for A, which is what the climbing loop works in.
-fn indices(data: &[u8]) -> Vec<u8> {
+pub(super) fn indices(data: &[u8]) -> Vec<u8> {
     data.iter()
         .filter(|b| b.is_ascii_alphabetic())
         .map(|b| b.to_ascii_uppercase() - b'A')
@@ -327,7 +327,7 @@ fn weight_under(letters: &[u8], key: &[u8]) -> u32 {
 /// to other key letters. So the evidence for one key letter is not its own two
 /// letters, it is every trigram those letters touch, and the positions
 /// constrain each other rather than being solved apart.
-fn climb(start: &[u8], score: impl Fn(&[u8]) -> f64) -> (Vec<u8>, f64) {
+pub(super) fn climb(start: &[u8], score: impl Fn(&[u8]) -> f64) -> (Vec<u8>, f64) {
     let mut key = start.to_vec();
     let mut best = score(&key);
 
@@ -1045,7 +1045,7 @@ pub fn derived_json(found: &[Derived]) -> String {
 /// and on English that clears any fixed bar. Making the answer beat its own
 /// input is what turns those down, and it is the rule the rest of Mantis
 /// already works by.
-const MIN_GAIN: f32 = 0.1;
+pub(super) const MIN_GAIN: f32 = 0.1;
 
 /// Letters a key position needs before a solve will stand behind the key.
 ///

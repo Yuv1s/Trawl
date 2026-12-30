@@ -402,6 +402,12 @@ pub fn peel_encodings_for_tags(data: &[u8], tags: &str) -> String {
     mantis::json_for_tags(data, &tag_list(tags))
 }
 
+/// The text an autokey cipher hid, or nothing when the letters give up no key.
+#[wasm_bindgen]
+pub fn autokey_text(data: &[u8]) -> Vec<u8> {
+    mantis::autokey::solve(data).map(|found| found.plaintext).unwrap_or_default()
+}
+
 /// Packed Mantis pass for the worker's alternating loop.
 ///
 /// Returns a single buffer: u32 little-endian JSON length, then that many bytes

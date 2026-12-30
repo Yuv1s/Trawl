@@ -677,6 +677,8 @@ export type PeelResult = {
 	hash: HashMatch | null;
 	/** Set when the text turned out to be Vigenère. */
 	vigenere: { key: string; score: number; plaintext: string } | null;
+	/** Set when a keyword and then the message itself shifted the letters. */
+	autokey: { key: string; score: number; plaintext: string } | null;
 	/** Set when the text turned out to be affine, which includes Caesar. */
 	affine: AffineBreak | null;
 	/** Set when the text turned out to be a 2x2 Hill cipher. */

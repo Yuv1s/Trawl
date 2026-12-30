@@ -1325,6 +1325,32 @@ describe('a file built to get in the way', () => {
 				}
 			);
 
+			/** Shifted by the key, then by the letters of `text` itself. */
+			const autokeyed = (text: string, key: string) => {
+				let shifts = key;
+				return text.replace(/[a-z]/g, (char) => {
+					shifts += char;
+					const shift = shifts.charCodeAt(0) - 97;
+					shifts = shifts.slice(1);
+					return String.fromCharCode(97 + ((char.charCodeAt(0) - 97 + shift) % 26));
+				});
+			};
+
+			it.each([
+				['is scrambled too', LETTER],
+				['still reads', LETTER.replace(' flag{', ' aaaa flag{')]
+			])('reads an autokey cipher whose tag %s', { timeout: 40_000 }, async (...[, letter]) => {
+				const text = autokeyed(letter, 'pier');
+				expect(text.includes('flag{')).toBe(letter !== LETTER);
+				const { nested } = await analyse(ascii(text));
+
+				const [read] = nested!.roots;
+				expect(read).toMatchObject({ source: 'mantis', name: 'text: autokey' });
+				expect(read.findings.map((finding) => finding.text)).toEqual([
+					'flag{lanterns_over_the_quay}'
+				]);
+			});
+
 			it('says nothing about one with no flag in it', { timeout: 40_000 }, async () => {
 				const text = swapped('qwertyuiopasdfghjklzxcvbnm', 7);
 				const { nested } = await analyse(ascii(text), 'nope');

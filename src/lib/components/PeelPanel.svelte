@@ -81,6 +81,7 @@
 			peel.xor.length === 0 &&
 			!peel.hash &&
 			!peel.vigenere &&
+			!peel.autokey &&
 			!peel.affine &&
 			!peel.hill &&
 			!peel.transposition &&
@@ -519,6 +520,26 @@
 						<span class="mono chip">{peel.vigenere.key.length} letters</span>
 					</div>
 					<pre class="excerpt mono">{clip(peel.vigenere.plaintext)}</pre>
+				</section>
+			{/if}
+
+			{#if peel.autokey}
+				<section class="cipher">
+					<h3 class="label">Autokey underneath</h3>
+					<p class="clear">
+						A keyword shifted the first letters, and the message's own letters shifted the rest.
+						Each key letter was worked out from the run of letters it leads to. In a short text one
+						can be wrong, which spoils every letter that follows from it.
+					</p>
+
+					<div class="key-head">
+						<span class="mono key">{peel.autokey.key}</span>
+						<span class="mono chip"
+							>{peel.autokey.key.length}
+							{peel.autokey.key.length === 1 ? 'letter' : 'letters'}</span
+						>
+					</div>
+					<pre class="excerpt mono">{clip(peel.autokey.plaintext)}</pre>
 				</section>
 			{/if}
 

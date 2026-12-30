@@ -9,6 +9,7 @@ import init, {
 	bmp_patch_height,
 	find_flags_for_tags,
 	hidden_text,
+	autokey_text,
 	gif_codes,
 	picture_codes,
 	identify_format,
@@ -695,17 +696,17 @@ function isForeignText(bytes: Uint8Array): boolean {
 	}
 }
 
-/** Whether a word shaped like a flag's tag, but not one, stands before a flag's braces. */
-function holdsLockedFlag(text: string, flagTags: string): boolean {
+/** The words shaped like a flag's tag that stand before a flag's braces, and whether each is one. */
+function flagShapes(text: string, flagTags: string): boolean[] {
 	const tags = flagTags.toLowerCase().split(',');
 	const shape = (word: string) => word.replace(/\p{L}/gu, 'a');
 	const shapes = new Set(tags.map(shape));
 	// A backslash makes it a LaTeX command.
 	const words = text.matchAll(/(?<![\p{L}\d_\\])([\p{L}\d_]{2,20})\{[^\s{}:;]{4,}\}/gu);
-	return [...words].some(([, word]) => {
-		const lower = word.toLowerCase();
-		return !tags.includes(lower) && shapes.has(shape(lower));
-	});
+	return [...words]
+		.map(([, word]) => word.toLowerCase())
+		.filter((word) => shapes.has(shape(word)))
+		.map((word) => tags.includes(word));
 }
 
 function decodeRun(run: string): Uint8Array {
@@ -1483,7 +1484,7 @@ class Walk {
 
 		let made: { name: string; detector: string; bytes: Uint8Array; flags: string[] };
 		let rotated = false;
-		let solvedLetters = false;
+		let doubt = '';
 		const left = (limit: number) => Math.min(limit, this.deadline - performance.now());
 		let started = performance.now();
 		const rsa =
@@ -1520,7 +1521,8 @@ class Walk {
 			const solved = steps.length === 0 ? this.solve(item) : null;
 			if (steps.length === 0 && !solved) return;
 			rotated = !solved && steps.every((step) => step.encoding.startsWith('ROT'));
-			solvedLetters = solved?.cipher === 'substitution';
+			if (solved?.cipher === 'substitution') doubt = ', where a rare letter can still be wrong';
+			if (solved?.cipher === 'autokey') doubt = ', where a key letter can still be wrong';
 			const chain = solved?.cipher ?? steps.map((step) => step.encoding).join(' → ');
 			const final = solved
 				? null
@@ -1550,7 +1552,7 @@ class Walk {
 			open: () => ({ bytes, damage: null }),
 			mantis: {
 				detector: made.detector,
-				reason: solvedLetters ? `${item.name}, where a rare letter can still be wrong` : item.name,
+				reason: item.name + doubt,
 				flags
 			}
 		});
@@ -1558,14 +1560,21 @@ class Walk {
 
 	/** A cipher worked out from the text alone. Only a flag in what it reads proves it right. */
 	private solve({ text, bytes }: ProbeItem): { cipher: string; bytes: Uint8Array } | null {
-		if (this.solves >= SOLVES || bytes.length > SOLVE_TEXT) return null;
-		if (!holdsLockedFlag(text, this.flagTags)) return null;
+		if (bytes.length > SOLVE_TEXT) return null;
+		const tagged = flagShapes(text, this.flagTags);
+		if (tagged.length === 0) return null;
 		if (performance.now() > this.deadline - CIPHER_TIME) {
 			this.probesSkipped += 1;
 			this.capped = true;
 			this.clockRanOut = true;
 			return null;
 		}
+		// Autokey can leave a tag readable, and is quick enough to try on every one.
+		const plain = autokey_text(bytes);
+		if (scanFlags(plain, this.flagTags).flags.length > 0) {
+			return { cipher: 'autokey', bytes: plain };
+		}
+		if (this.solves >= SOLVES || tagged.every(Boolean)) return null;
 		this.solves += 1;
 		const read = JSON.parse(peel_encodings_for_tags(bytes, this.flagTags)) as PeelResult;
 		for (const [kind, cipher] of SOLVED) {

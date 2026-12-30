@@ -911,7 +911,7 @@ export const MANTIS_TOOLS: [string, string][] = [
 	['Hidden text', 'Reads zero-width characters, Unicode tags and spaces at the ends of lines'],
 	['Caesar and rotations', 'Tries every shift and keeps the one that reads'],
 	['XOR', 'Recovers single-byte and repeating keys'],
-	['Vigenère', 'Works out the key and its length from the text'],
+	['Vigenère and autokey', 'Works out the key and its length from the text'],
 	['Affine and Hill', 'Tries every key that can be undone'],
 	['Transposition', 'Puts rail fence and columnar text back in order'],
 	['Substitution', 'Climbs towards the alphabet using a model of English'],

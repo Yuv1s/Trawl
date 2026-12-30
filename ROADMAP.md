@@ -169,6 +169,8 @@ or on your own machine for Remora's scanner.
       including keys stacked one on another: enciphering three times with keys of
       three, five and two letters is one cipher with a thirty letter key, and
       thirty letters is an ordinary key given a page to find it in
+- [x] Autokey, where a keyword starts the shifts and the message carries them on.
+      Keys up to twenty letters, with at least eight letters of text for each
 - [x] Affine, all 312 keys tried, of which Caesar is twenty-six
 - [x] Hill, the 2x2 case: every invertible key mod 26 tried, roughly 211,000 of
       them, the same brute force affine's smaller space gets. A 3x3 key is 26⁹
