@@ -145,6 +145,40 @@ pub fn pixel_bytes(header: &Header) -> Option<(usize, usize)> {
     Some((stride, stride.checked_mul(header.height)?))
 }
 
+/// The bytes a row has to take before whole rows past the last one mean anything. Any
+/// tail divides into rows a few bytes long.
+const TELLING_ROW: usize = 100;
+
+/// The rows a file holds when its header declares fewer, which hides the rest from a viewer.
+///
+/// The size the header gives its pixels counts them, or the bytes left over come to
+/// whole rows. Some encoders end on two spare bytes, so those are allowed.
+pub fn held_rows(file: &[u8]) -> Option<usize> {
+    let header = header(file).ok()?;
+    let (stride, _) = pixel_bytes(&header)?;
+    let body = file.len().checked_sub(header.data_offset)?;
+    let rows_in = |bytes: usize| {
+        let rows = bytes / stride;
+        (rows > header.height && matches!(bytes % stride, 0 | 2)).then_some(rows)
+    };
+
+    let declared = u32_at(file, 34)? as usize;
+    (declared <= body)
+        .then(|| rows_in(declared))
+        .flatten()
+        .or_else(|| (stride >= TELLING_ROW).then(|| rows_in(body)).flatten())
+        .filter(|rows| rows.checked_mul(header.width).is_some_and(|all| all <= MAX_PIXELS))
+}
+
+/// The file with `rows` for a height, kept top-down when it was.
+pub fn patch_height(file: &[u8], rows: usize) -> Option<Vec<u8>> {
+    let top_down = header(file).ok()?.top_down;
+    let rows = i32::try_from(rows).ok()?;
+    let mut patched = file.to_vec();
+    patched[22..26].copy_from_slice(&(if top_down { -rows } else { rows }).to_le_bytes());
+    Some(patched)
+}
+
 /// Decodes to non-premultiplied RGBA8.
 pub fn decode(file: &[u8]) -> Result<(Header, Vec<u8>), BmpError> {
     let header = header(file)?;

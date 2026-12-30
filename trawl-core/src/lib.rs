@@ -353,6 +353,17 @@ pub fn png_patch_ihdr(file: &[u8], width: u32, height: u32) -> Result<Vec<u8>, J
         .ok_or_else(|| JsError::new("PNG has no complete IHDR chunk"))
 }
 
+/// The rows a BMP holds when its header declares fewer, or 0.
+#[wasm_bindgen]
+pub fn bmp_held_rows(file: &[u8]) -> usize {
+    bmp::held_rows(file).unwrap_or(0)
+}
+
+#[wasm_bindgen]
+pub fn bmp_patch_height(file: &[u8], rows: usize) -> Result<Vec<u8>, JsError> {
+    bmp::patch_height(file, rows).ok_or_else(|| JsError::new("BMP has no complete header"))
+}
+
 /// Concatenated IDAT payloads, to be inflated by `DecompressionStream` on the JS
 /// side and handed straight back to [`png_decode`].
 #[wasm_bindgen]

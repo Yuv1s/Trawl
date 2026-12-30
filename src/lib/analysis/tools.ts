@@ -137,6 +137,7 @@ export const WRITTEN_BY_HAND = new Set([
 export type Findings = {
 	survey: Survey;
 	structure?: Structure | null;
+	hiddenRows?: { declared: number; held: number } | null;
 	wav?: WavStructure | WavError | null;
 	jpeg?: JpegStego | JpegError | null;
 	paletteStego?: PaletteStego | null;
@@ -669,8 +670,12 @@ export function tools(found: Findings): Tool[] {
 			id: 'planes',
 			name: 'Bit-plane wall',
 			measures: 'Shows each layer of bits as a picture',
-			status: wall ? 'ready' : 'pending',
-			value: wall ? `${wall.planes.length} planes` : 'pixels unavailable'
+			status: found.hiddenRows ? 'hit' : wall ? 'ready' : 'pending',
+			value: found.hiddenRows
+				? `${(found.hiddenRows.held - found.hiddenRows.declared).toLocaleString()} rows hidden`
+				: wall
+					? `${wall.planes.length} planes`
+					: 'pixels unavailable'
 		}),
 		{
 			id: 'aes',

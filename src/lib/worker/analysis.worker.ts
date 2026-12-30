@@ -5,6 +5,8 @@ import init, {
 	type Combined,
 	DecodedPixels,
 	file_survey,
+	bmp_held_rows,
+	bmp_patch_height,
 	find_flags_for_tags,
 	hidden_text,
 	gif_codes,
@@ -2846,6 +2848,8 @@ async function analyseRoot(
 		null
 	);
 	const structure = walked?.signature ? walked : null;
+	const heldRows = attempt('BMP', () => bmp_held_rows(bytes), 0);
+	let hiddenRows: { declared: number; held: number } | null = null;
 
 	if (structure) {
 		unopenedStreams += attempt(
@@ -2974,6 +2978,7 @@ async function analyseRoot(
 
 			const rows = image.rows();
 			const declared = image.declared_rows();
+			if (heldRows > declared) hiddenRows = { declared, held: heldRows };
 			if (rows < declared) {
 				notes.push(
 					`The image data stops short${pixels.damage ? ` (${pixels.damage})` : ''}. Trawl read ${rows.toLocaleString()} of ${declared.toLocaleString()} rows, as a browser would, and ran the pixel tools on those.`
@@ -3172,6 +3177,7 @@ async function analyseRoot(
 		size: bytes.length,
 		survey,
 		structure,
+		hiddenRows,
 		wav,
 		jpeg,
 		paletteStego,
@@ -3312,7 +3318,7 @@ async function extract(
 	};
 }
 
-/** The held file with a repaired IHDR, handed back to be analysed like any other. */
+/** The held file with the size in its header put right, handed back to be analysed like any other. */
 async function patchIhdr(
 	id: number,
 	name: string,
@@ -3321,7 +3327,10 @@ async function patchIhdr(
 ): Promise<AnalysisResponse> {
 	await ready;
 	if (!cached) throw new Error('No file is loaded.');
-	return { id, status: 'patched', name, bytes: png_patch_ihdr(cached.bytes, width, height) };
+	const patched = bmp_held_rows(cached.bytes)
+		? bmp_patch_height(cached.bytes, height)
+		: png_patch_ihdr(cached.bytes, width, height);
+	return { id, status: 'patched', name, bytes: patched };
 }
 
 /** Mantis. The only request that carries no file: a string is the whole subject. */

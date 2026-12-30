@@ -264,3 +264,92 @@ fn something_that_is_not_a_bitmap_is_refused() {
     assert_eq!(decode(b"\x89PNG\r\n\x1a\n"), Err(BmpError::NotBmp));
     assert_eq!(decode(&[]), Err(BmpError::NotBmp));
 }
+
+/// A picture 40 pixels wide whose row `n` is all colour `n`, with a header that declares `height`.
+fn cut_short(height: i32, rows: u8) -> Vec<u8> {
+    let rows: Vec<_> = (0..rows).map(|n| bgr(&[[n; 3]; 40])).collect();
+    build(40, height, 24, &[], &rows)
+}
+
+#[test]
+fn rows_past_the_declared_height_are_counted_and_brought_back() {
+    let file = cut_short(3, 5);
+    assert_eq!(held_rows(&file), Some(5));
+
+    let whole = patch_height(&file, 5).unwrap();
+    assert_eq!(held_rows(&whole), None);
+    let (header, rgba) = decode(&whole).unwrap();
+    assert_eq!(header.height, 5);
+    // Stored bottom-up, so the rows the header left out were the top of the picture.
+    assert_eq!(pixel(&rgba, 40, 0, 0), [4, 4, 4, 255]);
+    assert_eq!(pixel(&rgba, 40, 0, 4), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_top_down_picture_stays_top_down_when_its_rows_come_back() {
+    let file = cut_short(-3, 5);
+    let whole = patch_height(&file, held_rows(&file).unwrap()).unwrap();
+    let (header, rgba) = decode(&whole).unwrap();
+    assert!(header.top_down);
+    assert_eq!(pixel(&rgba, 40, 0, 4), [4, 4, 4, 255]);
+}
+
+#[test]
+fn a_tail_that_is_not_whole_rows_is_not_called_hidden_rows() {
+    assert_eq!(held_rows(&cut_short(5, 5)), None);
+
+    let mut padded = cut_short(5, 5);
+    padded.extend_from_slice(&[0; 2]);
+    assert_eq!(held_rows(&padded), None);
+
+    let mut tailed = cut_short(5, 5);
+    tailed.extend_from_slice(&[7; 130]);
+    assert_eq!(held_rows(&tailed), None);
+}
+
+#[test]
+fn the_size_the_header_gives_its_pixels_counts_the_rows_under_a_tail() {
+    let mut file = cut_short(3, 5);
+    file.extend_from_slice(b"seven..");
+    assert_eq!(held_rows(&file), None);
+    file[34..38].copy_from_slice(&600u32.to_le_bytes());
+    assert_eq!(held_rows(&file), Some(5));
+
+    // One that asks for more than the file holds counts nothing.
+    file[34..38].copy_from_slice(&1200u32.to_le_bytes());
+    assert_eq!(held_rows(&file), None);
+}
+
+#[test]
+fn rows_a_few_bytes_long_are_only_believed_when_the_header_counts_them() {
+    let mut file = build(1, 2, 24, &[], &vec![bgr(&[[1, 2, 3]]); 2]);
+    file.extend_from_slice(b"a tail of twenty-four ch");
+    assert_eq!(held_rows(&file), None);
+    file[34..38].copy_from_slice(&32u32.to_le_bytes());
+    assert_eq!(held_rows(&file), Some(8));
+}
+
+#[test]
+fn a_hostile_header_hides_no_rows() {
+    let with = |at: usize, value: i32| {
+        let mut file = cut_short(3, 5);
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        file
+    };
+    let broken = [
+        with(10, i32::MAX),
+        with(18, 0),
+        with(18, i32::MAX),
+        with(22, i32::MIN),
+        with(22, i32::MAX),
+    ];
+    for file in broken {
+        assert_eq!(held_rows(&file), None);
+    }
+
+    let whole = cut_short(3, 5);
+    for cut in 0..54 {
+        assert_eq!(held_rows(&whole[..cut]), None);
+        let _ = patch_height(&whole[..cut], 5);
+    }
+}

@@ -146,6 +146,37 @@ describe('the analysis worker', () => {
 		expect(second.structure?.ihdrRepair).toBeNull();
 	});
 
+	it('brings back the rows a BMP header leaves out', async () => {
+		worker = new AnalysisWorker();
+		const width = 40;
+		const bmp = new Uint8Array(54 + 120 * 5).fill(90);
+		bmp.fill(0, 0, 54);
+		bmp.set([0x42, 0x4d]);
+		const header = new DataView(bmp.buffer);
+		header.setUint32(2, bmp.length, true);
+		header.setUint32(10, 54, true);
+		header.setUint32(14, 40, true);
+		header.setInt32(18, width, true);
+		header.setInt32(22, 3, true);
+		header.setUint16(26, 1, true);
+		header.setUint16(28, 24, true);
+		const analyse = (id: number, bytes: Uint8Array) =>
+			send({ kind: 'analyse', id, name: 'a.bmp', bytes: bytes.slice().buffer, flagTags: '' });
+
+		const first = await analyse(1, bmp);
+		if (first.status !== 'ok') throw new Error(`analysis failed: ${JSON.stringify(first)}`);
+		expect(first.wall?.height).toBe(3);
+		expect(first.hiddenRows).toEqual({ declared: 3, held: 5 });
+
+		const patched = await send({ kind: 'patchIhdr', id: 1, name: 'a.bmp', width, height: 5 });
+		if (patched.status !== 'patched') throw new Error(`patch failed: ${JSON.stringify(patched)}`);
+
+		const second = await analyse(3, patched.bytes);
+		if (second.status !== 'ok') throw new Error(`reanalysis failed: ${JSON.stringify(second)}`);
+		expect(second.wall?.height).toBe(5);
+		expect(second.hiddenRows).toBeNull();
+	});
+
 	it('reads the pixels of a PNG too big for the budget a nested file gets', async () => {
 		worker = new AnalysisWorker();
 		const side = 1000;

@@ -118,6 +118,12 @@ describe('the writeup', () => {
 		}
 	});
 
+	it('says when a BMP holds more rows than it declares', () => {
+		expect(writeupMarkdown(analysis({ hiddenRows: { declared: 3, held: 5 } }), [], [])).toContain(
+			'The BMP header declares 3 rows and the file holds 5'
+		);
+	});
+
 	it('carries the warnings a stream left behind', () => {
 		const markdown = writeupMarkdown(
 			analysis({

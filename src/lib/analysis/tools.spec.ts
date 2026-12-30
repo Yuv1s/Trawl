@@ -849,6 +849,20 @@ describe('network capture', () => {
 	});
 });
 
+describe('rows a BMP header leaves out', () => {
+	it('make the bit-plane wall a find', () => {
+		const wall = { planes: [] } as unknown as PlaneWall;
+		const plane = (hiddenRows: { declared: number; held: number } | null) =>
+			tools({ survey, wall, hiddenRows }).find((t) => t.id === 'planes')!;
+
+		expect(plane({ declared: 3, held: 5 })).toMatchObject({
+			status: 'hit',
+			value: '2 rows hidden'
+		});
+		expect(plane(null).status).toBe('ready');
+	});
+});
+
 describe('planned tools', () => {
 	it('no longer lists anything that has shipped', () => {
 		const shipped = ['lsb', 'planes', 'chi', 'rs', 'entropy', 'magic', 'exif', 'jpeg'];

@@ -123,6 +123,10 @@ export function writeupMarkdown(
 			`IHDR ${repair.field} recovers to ${repair.recoveredWidth} × ${repair.recoveredHeight} from stored CRC ${repair.targetCrc}`
 		);
 	}
+	if (analysis.hiddenRows) {
+		const { declared, held } = analysis.hiddenRows;
+		findings.push(`The BMP header declares ${declared} rows and the file holds ${held}`);
+	}
 	for (const chunk of structure?.text ?? []) {
 		if (chunk.error) findings.push(`${clean(chunk.kind)} chunk: ${clean(chunk.error)}`);
 	}

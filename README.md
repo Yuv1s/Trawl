@@ -50,6 +50,7 @@ samples, so they don't. JPEGs get
 their compressed numbers read directly, because that is where JPEG payloads live.
 Images with a palette get the choices between duplicate colours read back. Animated
 GIFs are read frame by frame, along with the difference between each pair of frames.
+A BMP that holds more rows than its header declares gets a button that brings the rest back.
 QR codes and barcodes are read too, even one drawn only in a single bit layer or frame.
 Trawl takes out a file of up to 1 MiB that steghide hid in a JPEG, BMP, WAV or AU, if it has no
 passphrase or the passphrase is written in one of the files you dropped. It opens steghide's

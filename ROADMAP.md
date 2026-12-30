@@ -10,7 +10,8 @@ or on your own machine for Remora's scanner.
 - [x] PNG, all colour types and bit depths, interlaced or not
 - [x] BMP and GIF, every frame of an animation and the difference between each
       pair, each one run through the steganography detectors as an image of
-      its own
+      its own. A BMP that holds more rows than its header declares can have
+      its height put right and be read again
 - [x] WAV, 8 through 32-bit, mono or multichannel
 - [x] FLAC, MP3 and Ogg, decoded by your browser, up to 57.6 million samples (ten
       minutes of 48 kHz stereo)

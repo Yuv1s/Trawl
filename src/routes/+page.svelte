@@ -233,6 +233,8 @@
 	function openingTool(analysis: Finished): string {
 		const { survey, structure, jpeg } = analysis;
 
+		if (finds(analysis).credible.length) return 'flags';
+		if (analysis.hiddenRows) return 'planes';
 		if (flagsOf(survey, structure).some((f) => f.credible)) return 'flags';
 		if (survey.shifted) return 'magic';
 		if (analysis.aes.length) return 'aes';
@@ -916,18 +918,20 @@
 		void ask({ kind: 'plane', channel, bit });
 	}
 
-	function repairIhdr() {
+	function repairSize() {
 		if (view.phase !== 'done' || view.result.status !== 'ok') return;
-		const repair = view.result.structure?.ihdrRepair;
-		if (!repair) return;
+		const { structure, hiddenRows } = view.result;
+		const repair = structure?.ihdrRepair;
+		const height = repair?.recoveredHeight ?? hiddenRows?.held;
+		if (!height) return;
 
 		const name = `${view.result.name} · repaired`;
 		view = { phase: 'working', name, alone: true };
 		void ask({
 			kind: 'patchIhdr',
 			name,
-			width: repair.recoveredWidth,
-			height: repair.recoveredHeight
+			width: repair?.recoveredWidth ?? dimensions.width,
+			height
 		});
 	}
 
@@ -1129,6 +1133,7 @@
 			? tools({
 					survey,
 					structure,
+					hiddenRows: finished?.hiddenRows,
 					wav,
 					jpeg: jpegRaw,
 					paletteStego,
@@ -1632,6 +1637,21 @@
 						{:else if activeTool === 'rs'}
 							<RsView {rs} {chi} error={pixelError} />
 						{:else if activeTool === 'planes'}
+							{#if finished?.hiddenRows}
+								{@const { declared, held } = finished.hiddenRows}
+								<div class="repair-callout above">
+									<div>
+										<span class="label">Hidden rows</span>
+										<h3>{declared.toLocaleString()} → {held.toLocaleString()}px high</h3>
+										<p>
+											The header declares {declared.toLocaleString()} rows, but the file holds
+											{held.toLocaleString()}. An image viewer leaves the rest out. Put the height
+											right and run every tool again.
+										</p>
+									</div>
+									<button type="button" onclick={repairSize}>Repair and re-analyse</button>
+								</div>
+							{/if}
 							<PlaneWall
 								{wall}
 								error={pixelError}
@@ -1688,7 +1708,7 @@
 											every tool again.
 										</p>
 									</div>
-									<button type="button" onclick={repairIhdr}>Repair and re-analyse</button>
+									<button type="button" onclick={repairSize}>Repair and re-analyse</button>
 								</div>
 							{:else if mismatched.length === 0}
 								<p class="clear">Every PNG chunk matches its stored checksum.</p>
@@ -2114,6 +2134,10 @@
 		padding: var(--s4);
 		background: var(--panel-deep);
 		border: 1px solid var(--rule);
+	}
+
+	.repair-callout.above {
+		margin-bottom: var(--s5);
 	}
 
 	.repair-callout h3 {

@@ -1185,6 +1185,8 @@ export type AnalysisResponse =
 			survey: Survey;
 			/** Null when the file is not a PNG, so the format-level tools stand down. */
 			structure: Structure | null;
+			/** Set when a BMP holds more rows than its header declares. */
+			hiddenRows?: { declared: number; held: number } | null;
 			/** Null when the file is not a WAV, likewise. */
 			wav: WavStructure | WavError | null;
 			/** Null when the file is not a JPEG, likewise. */
