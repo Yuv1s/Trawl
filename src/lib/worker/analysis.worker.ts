@@ -199,6 +199,8 @@ const RECURSION_AGGREGATE_LIMIT = 64 << 20; // bytes across the children analyse
 const RECURSION_TIME_LIMIT = 30_000;
 /** Time all the numbers of one file get to be taken apart. */
 const FACTOR_TIME_LIMIT = 8_000;
+/** Time the RSA keys of one file get before Trawl stops working out half-known messages. */
+const RSA_TIME_LIMIT = 8_000;
 /** Skipped children written out, past which they are counted and no more. */
 const RECURSION_SKIPS_LISTED = 512;
 /** Findings kept from across the tree. A nested file can hold as many as a root can. */
@@ -877,6 +879,7 @@ class Walk {
 	private entryLocks = 0;
 	private unlockTime = 0;
 	private factorTime = 0;
+	private rsaTime = 0;
 	/** Nodes admitted, whether their run ended analysed or in an error. */
 	analysed = 0;
 	/** Nodes never admitted, listed or not. */
@@ -1479,17 +1482,24 @@ class Walk {
 		let made: { name: string; detector: string; bytes: Uint8Array; flags: string[] };
 		let rotated = false;
 		let solvedLetters = false;
+		const left = (limit: number) => Math.min(limit, this.deadline - performance.now());
+		let started = performance.now();
 		const rsa =
 			looksLikeRsa(item.text) && rsaSized(item.text)
-				? attack(item.text).recovered.find((found) => found.message !== undefined)
+				? attack(
+						item.text,
+						flagTags.split(','),
+						left(RSA_TIME_LIMIT - this.rsaTime)
+					).recovered.find((found) => found.message !== undefined)
 				: undefined;
-		const started = performance.now();
+		this.rsaTime += performance.now() - started;
+		started = performance.now();
 		const product =
 			rsa === undefined
 				? multiplied(
 						item.text,
 						(bytes) => scanFlags(bytes, flagTags).flags.length > 0,
-						Math.min(FACTOR_TIME_LIMIT - this.factorTime, this.deadline - started)
+						left(FACTOR_TIME_LIMIT - this.factorTime)
 					)
 				: null;
 		this.factorTime += performance.now() - started;
@@ -3368,7 +3378,7 @@ async function peelText(id: number, text: string, flagTags: string): Promise<Ana
 		status: 'peel',
 		input,
 		peel,
-		rsa: looksLikeRsa(input) ? attack(input) : null,
+		rsa: looksLikeRsa(input) ? attack(input, flagTags.split(',')) : null,
 		hidden
 	};
 }
@@ -3660,7 +3670,8 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 						printableRatio(bytes) >= 0.85 ||
 						identify_format(bytes) !== undefined ||
 						scanFlags(bytes, request.flagTags).flags.length > 0,
-					request.time
+					request.time,
+					request.flagTags.split(',')
 				)
 			}));
 		case 'hives':

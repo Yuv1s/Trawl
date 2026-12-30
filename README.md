@@ -94,8 +94,9 @@ that holds what looks like an enciphered flag gets the Vigenère, affine, Hill,
 transposition and substitution attacks too, and a substitution can be written in another
 alphabet, such as Greek. It also names
 hash formats, reads Bacon and Polybius, runs Brainfuck and goes after badly built
-RSA keys. A file that is one number, a flag's two halves multiplied together, is taken
-apart when its factors are small enough. When nothing fires it lays out every rotation
+RSA keys. When a script gives the text around a short secret and e is small, it can work
+out the few bytes that are missing. A file that is one number, a flag's two halves
+multiplied together, is taken apart when its factors are small enough. When nothing fires it lays out every rotation
 it knows with the promising ones first, so you can finish by eye, and you can type in a
 key if you already have one. Mantis won't guess: an answer that is a token reads like nothing to a scorer,
 and saying so beats picking one at random and sounding sure.

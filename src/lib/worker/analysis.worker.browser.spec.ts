@@ -1350,6 +1350,22 @@ describe('a file built to get in the way', () => {
 			);
 		});
 
+		it('works out an RSA message from the text its script puts around a flag', async () => {
+			const before = 'Good evening. The boats are in, the nets are dry, and tonight the word is ';
+			const n = 10n ** 308n + 7n;
+			const m = BigInt(`0x${hex(ascii(`${before}boat{quay}`))}`);
+			const text = `m = bytes_to_long(b"${before}" + flag)\n# n = ${n}\n# e = 3\n# c = ${m ** 3n % n}`;
+
+			const { nested } = await analyse(ascii(text), 'boat');
+
+			expect(nested?.roots.flatMap(({ findings }) => findings)).toContainEqual(
+				expect.objectContaining({
+					text: 'boat{quay}',
+					detector: 'RSA: Part of the message is known'
+				})
+			);
+		});
+
 		it('leaves a flag as written with its chunk, and makes a node only of what decodes', async () => {
 			const response = await analyse(
 				withChunks(

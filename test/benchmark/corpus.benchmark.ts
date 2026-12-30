@@ -4,8 +4,8 @@ import { buildSolvePaths } from '$lib/analysis/solve-path';
 import { DEFAULT_FLAG_TAGS, flagTagsParameter } from '$lib/flag-config';
 import AnalysisWorker from '$lib/worker/analysis.worker?worker';
 import { readSet } from '$lib/worker/batch';
-import type { Known } from '$lib/worker/keys';
-import type { AnalysisResponse } from '$lib/worker/protocol';
+import { Combiner, HEAD } from '$lib/worker/combine';
+import type { AnalysisRequest, AnalysisResponse } from '$lib/worker/protocol';
 import manifest from './manifest.json';
 
 declare module 'vitest/browser' {
@@ -66,12 +66,7 @@ async function load(challenge: Challenge, file: Challenge['files'][number]) {
 	return bytes;
 }
 
-function analyse(
-	name: string,
-	bytes: Uint8Array<ArrayBuffer>,
-	flagTags: string,
-	known: Known | undefined
-) {
+function ask(request: AnalysisRequest) {
 	const worker = new AnalysisWorker();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	return new Promise<AnalysisResponse>((resolve, reject) => {
@@ -79,7 +74,7 @@ function analyse(
 		worker.onerror = (event) => reject(new Error(event.message || 'worker error'));
 		worker.onmessageerror = () => reject(new Error('worker reply could not be read'));
 		worker.onmessage = (event: MessageEvent<AnalysisResponse>) => resolve(event.data);
-		worker.postMessage({ kind: 'analyse', id: 1, name, bytes: bytes.buffer, flagTags, known });
+		worker.postMessage(request);
 	}).finally(() => {
 		clearTimeout(timer);
 		worker.terminate();
@@ -135,13 +130,52 @@ async function run(challenge: Challenge): Promise<Row> {
 	files.sort((a, b) => (a.name < b.name ? -1 : 1));
 
 	const results: Result[] = [];
+	const flagTags = flagTagsFor(challenge.flag);
+	const own = [...files];
+	// shortcut: only the RSA step joins files here, add pairs and hives when a challenge needs one
+	const combiner = new Combiner({
+		pair: async () => null,
+		shows: async () => false,
+		rsa: async (sources, time) => {
+			const sent = await Promise.all(
+				sources.map(async ({ name, blob }) => ({ name, bytes: await blob().arrayBuffer() }))
+			);
+			const answer = await ask({ kind: 'rsa', id: 1, files: sent, flagTags, time }).catch(
+				() => null
+			);
+			return answer?.status === 'rsa' ? answer : null;
+		},
+		hives: async () => null,
+		stopped: () => false
+	});
+	const combine = async () => {
+		const made = await combiner.pass(
+			own.map(({ name, bytes }, at) => ({
+				id: `${at}`,
+				name,
+				place: '',
+				size: bytes.length,
+				format: null,
+				head: bytes.slice(0, HEAD),
+				blob: (end?: number) => new Blob([bytes.subarray(0, end)])
+			}))
+		);
+		for (const { name, file } of made)
+			files.push({ name, bytes: new Uint8Array(await file.arrayBuffer()) });
+		return made.map(({ name }) => name);
+	};
 	await readSet(
 		files.map(({ name }) => name),
 		async (at, known) => {
 			const { name, bytes } = files[at];
-			const response = await analyse(name, bytes, flagTagsFor(challenge.flag), known).catch(
-				(error: Error) => error
-			);
+			const response = await ask({
+				kind: 'analyse',
+				id: 1,
+				name,
+				bytes: bytes.buffer,
+				flagTags,
+				known
+			}).catch((error: Error) => error);
 			if (response instanceof Error) {
 				results[at] ??= { outcome: 'failed', detail: response.message };
 				return null;
@@ -150,7 +184,8 @@ async function run(challenge: Challenge): Promise<Row> {
 			if (read || !results[at]) results[at] = judge(response, challenge.flag);
 			return read ? response.shared : null;
 		},
-		() => results.some(({ outcome }) => outcome === 'found')
+		() => results.some(({ outcome }) => outcome === 'found'),
+		combine
 	);
 	const best = results.reduce((a, b) =>
 		RANK.indexOf(b.outcome) > RANK.indexOf(a.outcome) ? b : a
@@ -216,7 +251,7 @@ describe('benchmark corpus', () => {
 	afterAll(() => commands.printReport(report(rows)));
 
 	for (const challenge of manifest as Challenge[]) {
-		const timeout = (challenge.files.length || 1) * ANALYSIS_TIMEOUT_MS + 30_000;
+		const timeout = ((challenge.files.length || 1) + 1) * ANALYSIS_TIMEOUT_MS + 30_000;
 		it(
 			challenge.id,
 			async () => {

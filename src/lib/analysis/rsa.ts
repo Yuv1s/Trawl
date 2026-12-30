@@ -441,6 +441,227 @@ export function known(found: Parameters): Recovery | null {
 	return null;
 }
 
+/** Text a script writes around a secret before encrypting it. */
+export type Around = { before: string; after: string };
+
+export const AROUNDS_TRIED = 4;
+/** Each step up in e makes the search far slower, and leaves fewer bytes it can find. */
+export const KNOWN_TEXT_E = 7n;
+const KNOWN_TEXT_BUDGET_MS = 4_000;
+
+export const longestFirst = (a: Around, b: Around) =>
+	b.before.length + b.after.length - a.before.length - a.after.length;
+
+/**
+ * The text joined to a name in source code, as in `b'the flag is ' + flag + b'.'`.
+ * shortcut: only plain strings joined with +, read f-strings and named prefixes when one turns up
+ */
+export function textAround(source: string): Around[] {
+	const joined =
+		/(?:"([^"\\\n]{1,500})"|'([^'\\\n]{1,500})')\s*\+\s*(?!(?:str|repr|hex|bin)\b|[bfru]{1,2}["'])[a-z_][\w.]*(?:\([^()\n]{0,100}\)[\w.]*){0,4}(?:\s*\+\s*b?(?:"([^"\\\n]{1,500})"|'([^'\\\n]{1,500})'))?/gi;
+	const found = new Map<string, Around>();
+	for (const [, double, single, doubleAfter, singleAfter] of source.matchAll(joined)) {
+		const around = { before: double ?? single, after: doubleAfter ?? singleAfter ?? '' };
+		found.set(`${around.before}\n${around.after}`, around);
+	}
+	// A prompt or a label is short, and a sentence around a secret is not.
+	return [...found.values()].sort(longestFirst).slice(0, AROUNDS_TRIED);
+}
+
+/** A number far beyond a double's range: `m` times 2 to the `x`, with `m` from 0.5 to 1. */
+type Float = { m: number; x: number };
+
+function float(m: number, x = 0): Float {
+	if (m === 0 || !Number.isFinite(m)) return { m: 0, x: 0 };
+	let shift = Math.ceil(Math.log2(Math.abs(m)));
+	let scaled = m * 2 ** -shift;
+	while (Math.abs(scaled) >= 1) [scaled, shift] = [scaled / 2, shift + 1];
+	while (Math.abs(scaled) < 0.5) [scaled, shift] = [scaled * 2, shift - 1];
+	return { m: scaled, x: x + shift };
+}
+
+function toFloat(value: bigint): Float {
+	const size = (value < ZERO ? -value : value).toString(16).length * 4;
+	const shift = Math.max(0, size - 64);
+	return float(Number(value >> BigInt(shift)), shift);
+}
+
+const times = (a: Float, b: Float) => float(a.m * b.m, a.x + b.x);
+const over = (a: Float, b: Float) => float(a.m / b.m, a.x - b.x);
+function plus(a: Float, b: Float): Float {
+	if (a.m === 0 || b.m === 0) return a.m === 0 ? b : a;
+	const [big, small] = a.x >= b.x ? [a, b] : [b, a];
+	return float(big.m + small.m * 2 ** (small.x - big.x), big.x);
+}
+const minus = (a: Float, b: Float) => plus(a, { m: -b.m, x: b.x });
+const nearest = ({ m, x }: Float) =>
+	x <= 53 ? BigInt(Math.round(m * 2 ** x)) : BigInt(Math.round(m * 2 ** 53)) << BigInt(x - 53);
+/** Whether a value is further than 0.51 from zero, the slack exact rounding would not leave. */
+const far = ({ m, x }: Float) => x > 0 || (x === 0 && Math.abs(m) > 0.51);
+
+/**
+ * The rows of a small lattice made short, in place (LLL, with delta 0.99).
+ *
+ * The rows and their dot products stay whole numbers. Only the Gram-Schmidt
+ * values are approximate, which a lattice this small allows, and which keeps
+ * the numbers worked on small: in a browser, dividing huge integers is slow.
+ * @return false when the clock ran out
+ */
+function reduce(rows: bigint[][], deadline: number): boolean {
+	const size = rows.length;
+	const dot = (a: bigint[], b: bigint[]) => a.reduce((sum, value, at) => sum + value * b[at], ZERO);
+	const gram = rows.map((a) => rows.map((b) => dot(a, b)));
+	const r: Float[][] = rows.map(() => []);
+	const mu: Float[][] = rows.map(() => []);
+	const orthogonalise = (k: number) => {
+		for (let j = 0; j <= k; j++) {
+			let value = toFloat(gram[k][j]);
+			for (let i = 0; i < j; i++) value = minus(value, times(mu[j][i], r[k][i]));
+			r[k][j] = value;
+			if (j < k) mu[k][j] = over(value, r[j][j]);
+		}
+	};
+	const delta = float(0.99);
+
+	orthogonalise(0);
+	for (let k = 1; k < size;) {
+		if (performance.now() > deadline) return false;
+		orthogonalise(k);
+		let moved = false;
+		for (let j = k - 1; j >= 0; j--) {
+			if (!far(mu[k][j])) continue;
+			const by = nearest(mu[k][j]);
+			rows[k] = rows[k].map((value, at) => value - by * rows[j][at]);
+			for (let i = 0; i < j; i++) mu[k][i] = minus(mu[k][i], times(toFloat(by), mu[j][i]));
+			moved = true;
+		}
+		if (moved) {
+			for (let j = 0; j < size; j++) gram[k][j] = gram[j][k] = dot(rows[k], rows[j]);
+			continue;
+		}
+		const last = mu[k][k - 1];
+		const kept = plus(r[k][k], times(times(last, last), r[k - 1][k - 1]));
+		if (minus(times(delta, r[k - 1][k - 1]), kept).m <= 0) {
+			k++;
+			continue;
+		}
+		[rows[k - 1], rows[k]] = [rows[k], rows[k - 1]];
+		[gram[k - 1], gram[k]] = [gram[k], gram[k - 1]];
+		for (const row of gram) [row[k - 1], row[k]] = [row[k], row[k - 1]];
+		k = Math.max(1, k - 1);
+		if (k === 1) orthogonalise(0);
+	}
+	return true;
+}
+
+/** Where a polynomial, lowest power first, is or crosses zero from `low` to `high`, each to
+ *  within one. */
+function crossings(terms: bigint[], low: bigint, high: bigint): bigint[] {
+	const top = terms.findLastIndex((term) => term !== ZERO);
+	if (top < 1) return [];
+	const at = (x: bigint) => terms.reduceRight((sum, term) => sum * x + term, ZERO);
+	const slope = terms.slice(1, top + 1).map((term, power) => term * BigInt(power + 1));
+	const turns = [low, ...crossings(slope, low, high), high];
+	return turns.flatMap((turn, i) => {
+		let [from, to] = [turn, turns[i + 1] ?? turn];
+		const below = at(from) < ZERO;
+		if (at(to) < ZERO === below) return [from, to];
+		while (to - from > ONE) {
+			const middle = (from + to) / TWO;
+			if (at(middle) < ZERO === below) from = middle;
+			else to = middle;
+		}
+		return [from, to];
+	});
+}
+
+/**
+ * Coppersmith's attack on a message known but for a few bytes in one place.
+ *
+ * With a small e, those bytes are a small root of a polynomial modulo n. A
+ * reduced lattice turns it into one that has the same root in whole numbers,
+ * where finding it is ordinary algebra. Encrypting the answer again proves it.
+ * shortcut: one power of the polynomial, add its square to reach longer secrets
+ */
+export function knownText(
+	{ n, e, c }: Parameters,
+	around: Around[],
+	tags: string[],
+	budget = KNOWN_TEXT_BUDGET_MS
+): (Recovery & { around: Around }) | null {
+	if (!n || !e || c === undefined || e < TWO || e > KNOWN_TEXT_E || c >= n) return null;
+	const deadline = performance.now() + budget;
+	const power = Number(e);
+	const bits = n.toString(2).length;
+	/** How many bytes always come out, and how many can when the whole message is short. */
+	const sure = Math.floor(bits / (4 * power * (power + 1)));
+	const most = Math.floor(sure * 1.25) + 1;
+
+	const encoder = new TextEncoder();
+	const toNumber = (text: string) =>
+		encoder.encode(text).reduce((sum, byte) => (sum << 8n) | BigInt(byte), ZERO);
+
+	const attempt = (before: string, after: string, length: number): bigint | null => {
+		const size = encoder.encode(after).length;
+		const place = ONE << BigInt(8 * size);
+		const bound = ONE << BigInt(8 * length);
+		const inverse = invert(place, n);
+		if (inverse === null) return null;
+		const base = toNumber(before) * bound * place + toNumber(after);
+		if (base >= n) return null;
+
+		// (base / place + x) ^ e - c / place ^ e, which is zero modulo n at the missing bytes.
+		let terms = [ONE];
+		const start = (base * inverse) % n;
+		for (let i = 0; i < power; i++) {
+			const last = terms;
+			terms = [...last, ZERO].map((term, at) => (term * start + (last[at - 1] ?? ZERO)) % n);
+		}
+		terms[0] = (terms[0] + n - ((c * modpow(inverse, e, n)) % n)) % n;
+
+		const rows = terms.map((_, row) =>
+			terms.map((term, at) => {
+				const scale = bound ** BigInt(at);
+				if (row === power) return term * scale;
+				return row === at ? n * scale : ZERO;
+			})
+		);
+		if (!reduce(rows, deadline)) return null;
+		const whole = rows[0].map((value, at) => value / bound ** BigInt(at));
+		for (const x of new Set(crossings(whole, ZERO, bound))) {
+			const message = base + x * place;
+			if (message < n && modpow(message, e, n) === c) return message;
+		}
+		return null;
+	};
+
+	const tries = [
+		...around.map((text) => ({ text, ...text, least: 1 })),
+		...around.flatMap((text) =>
+			tags.map((tag) => ({
+				text,
+				before: `${text.before}${tag}{`,
+				after: `}${text.after}`,
+				least: Math.max(1, sure - tag.length - 1)
+			}))
+		)
+	];
+	for (const { text, before, after, least } of tries) {
+		for (let length = least; length <= most; length++) {
+			if (performance.now() > deadline) return null;
+			const message = attempt(before, after, length);
+			if (message === null) continue;
+			return {
+				around: text,
+				attack: 'Part of the message is known',
+				because: `The script gives the text around the secret, and e is only ${e}, so the few bytes left can be worked out`,
+				message: toBytes(message)
+			};
+		}
+	}
+	return null;
+}
+
 /** Everything worth trying, in the order it is worth trying. */
 export const ATTACKS = [known, sharedFactor, cubeRoot, fermat, threeClose, wiener] as const;
 
@@ -449,7 +670,8 @@ export type Report = {
 	recovered: Recovery[];
 };
 
-export function attack(text: string): Report {
+export function attack(text: string, tags: string[] = [], budget = Infinity): Report {
+	const started = performance.now();
 	const found = parse(text);
 	const recovered: Recovery[] = [];
 
@@ -459,6 +681,15 @@ export function attack(text: string): Report {
 			if (result) recovered.push(result);
 		} catch {
 			// One attack failing on odd input should not stop the others.
+		}
+	}
+
+	if (!recovered.some(({ message }) => message !== undefined)) {
+		const time = Math.min(KNOWN_TEXT_BUDGET_MS, budget - (performance.now() - started));
+		const result = knownText(found, textAround(text), tags, time);
+		if (result) {
+			const { attack, because, message } = result;
+			recovered.push({ attack, because, message });
 		}
 	}
 

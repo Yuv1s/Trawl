@@ -109,7 +109,7 @@ const file = (name: string, content: string | Uint8Array): RsaFile => ({
 	bytes: typeof content === 'string' ? utf8(content) : content
 });
 function solve(files: RsaFile[], time = 10_000) {
-	const { found, left } = solveSet(files, readable, time);
+	const { found, left } = solveSet(files, readable, time, ['flag']);
 	return {
 		left,
 		made: found.map(({ how, key, from, bytes }) => ({
@@ -337,6 +337,55 @@ describe('one message under three keys', () => {
 	});
 });
 
+describe('a script that gives the rest of the message', () => {
+	const before = 'Good evening. The boats are in, the nets are dry, and tonight the word is ';
+	const script = file('gen.py', `m = bytes_to_long(b'${before}' + flag)\nc = pow(m, e, n)`);
+	const c = encrypt(utf8(before + FLAG), cubed);
+
+	it('works out the flag', { timeout: 30_000 }, () => {
+		const { made } = both([script, file('out.txt', `N: ${cubed.n}\nC: ${c}\ne: 3`)]);
+		expect(made).toEqual([
+			{
+				how: 'because a script gives the rest of the message',
+				key: false,
+				text: before + FLAG,
+				from: ['out.txt', 'gen.py']
+			}
+		]);
+	});
+
+	it('reads text that is not all ASCII', { timeout: 30_000 }, () => {
+		const accented = before.replace('Good evening', 'Olá, você');
+		const sealed = encrypt(utf8(accented + FLAG), cubed);
+		const { made } = solve([
+			file('gen.py', `m = '${accented}' + flag`),
+			file('out.txt', `n = ${cubed.n}\nc = ${sealed}\ne = 3`)
+		]);
+		expect(made.map(({ text }) => text)).toEqual([latin1(utf8(accented + FLAG))]);
+	});
+
+	it('leaves it to the walk when one file holds both', () => {
+		const text = `${latin1(script.bytes)}\n# n = ${cubed.n}\n# e = 3\n# c = ${c}`;
+		expect(solve([file('gen.py', text), file('notes', 'nothing')]).made).toEqual([]);
+
+		const slow = `${latin1(script.bytes)}\nn = ${10n ** 2466n + 7n}\ne = 7\nc = ${10n ** 2400n + 1n}`;
+		const { left } = solve([file('gen.py', slow), file('notes', 'nothing')], 3_000);
+		expect(left.checks).toBe(0);
+	});
+
+	it('leaves out a message the walk finds without the script', () => {
+		const text = `n = ${10n ** 2466n + 7n}\ne = 3\nc = ${toNumber(utf8(before + 'pilchard')) ** 3n}`;
+		expect(solve([script, file('out.txt', text)]).made).toEqual([]);
+	});
+
+	it('counts the check when the clock stops it', () => {
+		const e = 7n;
+		const n = 10n ** 2466n + 7n;
+		const out = file('out.txt', `n = ${n}\ne = ${e}\nc = ${n - 12345n}`);
+		expect(solve([script, out], 3_000).left.checks).toBeGreaterThan(0);
+	});
+});
+
 describe('files that give nothing', () => {
 	const elliptic = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 	const message = utf8(FLAG);
@@ -441,6 +490,10 @@ describe('limits', () => {
 		['unclosed lists', 'n=['.repeat(size / 3)],
 		['a long list', `n=[${'7,'.repeat(size / 2)}]`],
 		['long numbers', `n = ${'9'.repeat(size)}`],
+		['quotes and pluses', `'a'+`.repeat(size / 4)],
+		['one quote and spaces', `'a'${' '.repeat(size)}`],
+		['a name that never ends', `'a'+${'b'.repeat(size)}`],
+		['calls', `'a'+${'b()'.repeat(size / 3)}`],
 		['open keys', '-----BEGIN PUBLIC KEY-----'.repeat(size / 26)]
 	])('is not held up by 256 KB of %s', (_, content) => {
 		const started = performance.now();

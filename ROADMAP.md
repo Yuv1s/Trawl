@@ -211,7 +211,8 @@ or on your own machine for Remora's scanner.
       Answers that are tokens or keys read like nothing, and against those the
       scorer is blind, not wrong, so it stops guessing and hands over the list
 - [x] RSA: small exponent, two or three close primes, a shared prime between two
-      keys, and a private exponent chosen too small
+      keys, and a private exponent chosen too small. With e up to 7, a message known
+      but for a few bytes, from the text its script joins to the secret
 - [x] A flag cut in two and multiplied into one number, in a file of its own
 - [x] NTFS disk images: their files, alternate data streams and deleted files, with streams
       numbered in a row joined as one. An image of a whole partitioned disk isn't opened yet

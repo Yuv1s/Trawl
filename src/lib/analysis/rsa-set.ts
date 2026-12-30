@@ -3,13 +3,18 @@ import {
 	gcd,
 	invert,
 	iroot,
+	knownText,
+	KNOWN_TEXT_E,
+	longestFirst,
 	messageBytes,
 	modpow,
 	parse,
 	RSA_LIMIT,
+	textAround,
 	threeClose,
 	totient,
-	wiener
+	wiener,
+	type Around
 } from './rsa';
 
 export const KEY_SIZE = 64 << 10;
@@ -300,7 +305,8 @@ const undoes = (d: bigint, e: bigint, n: bigint) => modpow(modpow(2n, e, n), d, 
 export function solveSet(
 	files: RsaFile[],
 	reads: (bytes: Uint8Array) => boolean,
-	time: number
+	time: number,
+	flagTags: string[] = []
 ): RsaSolved {
 	const started = performance.now();
 	const spent = () => performance.now() - started;
@@ -318,6 +324,7 @@ export function solveSet(
 	const counts = new Map<bigint | undefined, number>();
 	const overflow = new Set<bigint>();
 	const loose: number[] = [];
+	const around: { text: Around; from: number }[] = [];
 
 	const addCiphertext = (one: Omit<Ciphertext, 'done' | 'fits'>) => {
 		const least = one.n === undefined ? LOOSE_LEAST : 2n;
@@ -369,6 +376,8 @@ export function solveSet(
 				if (key) addKey(key, from);
 				else left.unread += 1;
 			});
+			const script = new TextDecoder().decode(bytes);
+			for (const one of textAround(script)) around.push({ text: one, from });
 			const groups = readText(text, () => (left.numbers += 1));
 			const alone = groups.length > 0 ? parse(text) : {};
 			for (const { values, blocks } of groups) {
@@ -547,6 +556,29 @@ export function solveSet(
 			from: [...new Set(key.from)],
 			bytes
 		});
+	}
+
+	around.sort((a, b) => longestFirst(a.text, b.text));
+	for (const one of ciphertexts) {
+		for (const modulus of one.fits) {
+			const c = one.blocks[0];
+			const e = one.e ?? modulus.e;
+			// The walk has tried a file's own text on its own numbers, and any plain root.
+			const others = around.filter(({ from }) => !one.walked || from !== one.from);
+			if (one.done || one.blocks.length > 1 || others.length === 0) continue;
+			if (!e || e > KNOWN_TEXT_E || (one.walked && iroot(c, e).exact)) continue;
+			if (late()) continue;
+			const texts = others.map(({ text }) => text);
+			const solved = knownText({ n: modulus.n, e, c }, texts, flagTags, time - spent());
+			if (solved?.message === undefined) {
+				late();
+				continue;
+			}
+			const { from } = others.find(({ text }) => text === solved.around)!;
+			const bytes = Uint8Array.from(solved.message, (char) => char.charCodeAt(0));
+			const how = 'because a script gives the rest of the message';
+			keep(one, how, [...sourcesOf(one, modulus), from], bytes);
+		}
 	}
 
 	return { found, left, spent: spent() };

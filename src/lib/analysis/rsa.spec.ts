@@ -8,11 +8,13 @@ import {
 	iroot,
 	isqrt,
 	known,
+	knownText,
 	looksLikeRsa,
 	messageBytes,
 	modpow,
 	parse,
 	sharedFactor,
+	textAround,
 	threeClose,
 	toBytes,
 	wiener
@@ -272,6 +274,68 @@ describe('attacks', () => {
 		expect(wiener({ n, e: 65537n })).toBeNull();
 		expect(sharedFactor({ n, e: 65537n })).toBeNull();
 		expect(cubeRoot({ n, e: 65537n })).toBeNull();
+	});
+});
+
+describe('a message known but for a few bytes', () => {
+	// The attack never uses the primes, so any large odd number stands in for a modulus.
+	const n = 10n ** 308n + 7n;
+	const before = 'Good evening. The boats are in, the nets are dry, and tonight the word is ';
+	const seal = (message: string, e = 3n) => ({ n, e, c: modpow(toNumber(message), e, n) });
+
+	it.each([3n, 4n, 5n])('works out the rest under e = %s', { timeout: 20_000 }, (e) => {
+		const message = `${before}pilchard`;
+		const found = knownText(seal(message, e), [{ before, after: '' }], [], 15_000);
+		expect(found).toMatchObject({ attack: 'Part of the message is known', message });
+	});
+
+	it('reaches a longer secret when it knows the tag', { timeout: 20_000 }, () => {
+		const after = ', over.';
+		const message = `${before}flag{lanterns_on_the_quay}${after}`;
+		const around = [{ before, after }];
+		expect(knownText(seal(message), around, [], 15_000)).toBeNull();
+		expect(knownText(seal(message), around, ['CTF', 'flag'], 15_000)?.message).toBe(message);
+	});
+
+	it('is not held up by other text in the script', { timeout: 20_000 }, () => {
+		const labels = ['[+] ', '> ', '? ', '! ', '# '].map((label) => `print("${label}" + name)`);
+		const script = [...labels, `m = b'${before}' + secret`].join('\n');
+		const { n, e, c } = seal(`${before}pilchard`);
+		const { recovered } = attack(`${script}\nn = ${n}\ne = ${e}\nc = ${c}`);
+		expect(recovered).toEqual([
+			{
+				attack: 'Part of the message is known',
+				because: expect.any(String),
+				message: `${before}pilchard`
+			}
+		]);
+	});
+
+	it('gives nothing it cannot prove', { timeout: 20_000 }, () => {
+		const around = [{ before, after: '' }];
+		expect(knownText(seal(`${before}${'x'.repeat(50)}`), around, ['flag'])).toBeNull();
+		expect(knownText(seal(`Not that. ${before}pilchard`), around, ['flag'])).toBeNull();
+		expect(knownText(seal(`${before}pilchard`, 65537n), around, ['flag'])).toBeNull();
+		expect(knownText({ n, e: 3n }, around, ['flag'])).toBeNull();
+	});
+
+	it('stops within its budget', () => {
+		const large = 10n ** 2466n + 7n;
+		const c = modpow(toNumber(before.repeat(12)), 7n, large);
+		const started = performance.now();
+		expect(knownText({ n: large, e: 7n, c }, [{ before, after: '' }], ['flag'], 500)).toBeNull();
+		expect(performance.now() - started).toBeLessThan(2_000);
+	});
+
+	it.each([
+		["m = bytes_to_long(b'the word is ' + flag)", 'the word is ', ''],
+		['m = "<" + open("flag.txt", "rb").read().strip() + b">"', '<', '>'],
+		[`m = "Here's the word: " + flag`, "Here's the word: ", ''],
+		["print('n = ' + str(n))", undefined, undefined],
+		["m = b'the word is ' + b'pilchard'", undefined, undefined],
+		["x = 'a' * 4", undefined, undefined]
+	])('reads the text around a name in %s', (source, before, after) => {
+		expect(textAround(source)).toEqual(before === undefined ? [] : [{ before, after }]);
 	});
 });
 
