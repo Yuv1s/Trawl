@@ -14,11 +14,12 @@ import {
 	RSA_SIZE,
 	RSA_TIME,
 	RSA_TOTAL,
+	TLS_SIZE,
 	type Source
 } from './combine';
 import type { RsaSolved } from '$lib/analysis/rsa-set';
 import { ascii, concat, littleEndian, zipFile } from './fixtures';
-import type { HivesJoined, Made } from './protocol';
+import type { HivesJoined, Made, TlsDecrypted } from './protocol';
 
 function source(name: string, content: Uint8Array | string, more: Partial<Source> = {}): Source {
 	const bytes = typeof content === 'string' ? ascii(content) : content;
@@ -125,7 +126,8 @@ describe('the checks between files', () => {
 		shows: (file: File) => boolean = () => false,
 		stopped = () => false,
 		rsa: (sources: Source[], time: number) => Partial<RsaSolved> | null = () => ({}),
-		hives: (sources: Source[], time: number) => Partial<HivesJoined> | null = () => ({})
+		hives: (sources: Source[], time: number) => Partial<HivesJoined> | null = () => ({}),
+		tls: (capture: Source, logs: Source[]) => Partial<TlsDecrypted> | null = () => ({})
 	) {
 		const asked: string[] = [];
 		const read: string[] = [];
@@ -145,6 +147,18 @@ describe('the checks between files', () => {
 			hives: async (sources, time) => {
 				const joined = hives(sources, time);
 				return joined && { timeline: null, unread: 0, late: 0, volumes: 0, spent: 0, ...joined };
+			},
+			tls: async (capture, logs) => {
+				const found = tls(capture, logs);
+				const none = {
+					keyed: 0,
+					opened: 0,
+					partial: 0,
+					unread: 0,
+					capped: false,
+					bytes: ascii('')
+				};
+				return found && { ...none, ...found };
 			},
 			stopped
 		});
@@ -322,6 +336,128 @@ describe('the checks between files', () => {
 		const { checks } = combiner(() => xor());
 		expect(await checks.pass(many)).toHaveLength(MADE_KEPT);
 		expect(checks.notes()).toHaveLength(1);
+	});
+
+	describe('captures and key logs', () => {
+		const opening = (
+			tls: (capture: Source, logs: Source[]) => Partial<TlsDecrypted> | null,
+			stopped = () => false
+		) => combiner(undefined, undefined, stopped, undefined, undefined, tls).checks;
+		const capture = (name: string, more: Partial<Source> = {}) =>
+			source(name, `capture ${name}`, { format: 'packet capture', ...more });
+		const log = (name: string, more: Partial<Source> = {}) =>
+			source(name, `# a comment\nCLIENT_RANDOM ${'0a'.repeat(32)} ${'0b'.repeat(48)}\n`, more);
+
+		it('opens each capture with every key log, and again only with a new one', async () => {
+			const seen: string[] = [];
+			const checks = opening((a, logs) => {
+				seen.push([a, ...logs].map(({ name }) => name).join(' '));
+				return a.name === 'other.pcap'
+					? { keyed: 1, opened: 1, bytes: ascii('plain') }
+					: { keyed: 2, opened: 1, bytes: ascii(logs.map(({ name }) => name).join()) };
+			});
+			const files = [capture('a.pcap', { place: 'x.zip' }), log('keys.txt'), source('b', 'text')];
+			const [made] = await checks.pass(files);
+			expect([made.name, made.from]).toEqual([
+				'a.pcap, decrypted',
+				'decrypted from a.pcap in x.zip with keys.txt'
+			]);
+			expect(await made.file.text()).toBe('keys.txt');
+			expect(await checks.pass(files)).toEqual([]);
+
+			const more = await checks.pass([...files, capture('other.pcap'), log('more.log')]);
+			expect(await Promise.all(more.map(({ file }) => file.text()))).toEqual([
+				'keys.txt,more.log',
+				'plain'
+			]);
+			expect(seen).toEqual([
+				'a.pcap keys.txt',
+				'a.pcap keys.txt more.log',
+				'other.pcap keys.txt more.log'
+			]);
+			expect(checks.notes()).toEqual([expect.stringContaining('could not decrypt 1 TLS')]);
+		});
+
+		it('asks nothing without a key log or without a capture', async () => {
+			const checks = opening(() => expect.fail('asked'));
+			await checks.pass([capture('a.pcap'), source('b', 'CLIENT_RANDOM is a label')]);
+			await checks.pass([log('keys.txt'), source('b', 'text')]);
+			expect(checks.notes()).toEqual([]);
+		});
+
+		it('says what stayed shut', async () => {
+			const checks = opening(({ name }) => {
+				if (name === 'none') return {};
+				if (name === 'failed') return null;
+				if (name === 'part') return { keyed: 1, opened: 1, partial: 1, bytes: ascii('plain') };
+				if (name === 'empty') return { keyed: 1, opened: 1 };
+				return { keyed: 5, opened: 2, unread: 1, capped: true, bytes: ascii('plain') };
+			});
+			const big = capture('big', { size: TLS_SIZE + 1 });
+			const names = ['some', 'none', 'failed', 'part', 'empty'];
+			const captures = [...names.map((name) => capture(name)), big];
+			const made = await checks.pass([...captures, log('keys.txt')]);
+			expect(made.map(({ name }) => name)).toEqual(['some, decrypted', 'part, decrypted']);
+			expect(checks.notes()).toEqual([
+				expect.stringContaining('left big out'),
+				expect.stringContaining('could not finish decrypting TLS in failed'),
+				expect.stringContaining('1 TLS connection in some'),
+				expect.stringContaining('2 TLS connections in some'),
+				expect.stringContaining('kept 64 MB of what it decrypted from some'),
+				expect.stringContaining('no secrets for any TLS connection Trawl found in none'),
+				expect.stringContaining('only part of 1 TLS connection in part'),
+				expect.stringContaining('decrypted from empty carried no data')
+			]);
+		});
+
+		it('keeps the best of what the key logs gave', async () => {
+			const sizes = [9, 5, 8];
+			const checks = opening(() => {
+				const size = sizes.shift()!;
+				return { keyed: 1, opened: size === 9 ? 1 : 0, bytes: ascii('x'.repeat(size)) };
+			});
+			const files = [capture('a.pcap'), log('1')];
+			expect(await checks.pass(files)).toHaveLength(1);
+			expect(await checks.pass([...files, log('2')])).toEqual([]);
+			expect(await checks.pass([...files, log('2'), log('3')])).toEqual([]);
+			expect(checks.notes()).toEqual([]);
+		});
+
+		it('leaves a capture to its own keys, and forgets a failure that a new log mends', async () => {
+			const seen: string[] = [];
+			const checks = opening((a, logs) => {
+				seen.push([a, ...logs].map(({ name }) => name).join(' '));
+				return logs.length > 1 ? { keyed: 1, opened: 1, bytes: ascii('plain') } : null;
+			});
+			const own = log('own.pcapng', { format: 'packet capture' });
+			expect(await checks.pass([own])).toEqual([]);
+			expect(seen).toEqual([]);
+
+			const other = capture('b.pcap');
+			await checks.pass([own, other]);
+			expect(checks.notes()).toEqual([expect.stringContaining('in b.pcap')]);
+			await checks.pass([own, other, log('keys.txt')]);
+			expect(seen).toEqual([
+				'b.pcap own.pcapng',
+				'own.pcapng keys.txt',
+				'b.pcap own.pcapng keys.txt'
+			]);
+			expect(checks.notes()).toEqual([expect.stringContaining('in own.pcapng')]);
+		});
+
+		it('says when it ran out of time, and keeps nothing for a set that is gone', async () => {
+			const gone = opening(
+				() => ({ keyed: 1, opened: 1 }),
+				() => true
+			);
+			expect(await gone.pass([capture('a'), log('b')])).toEqual([]);
+
+			const late = opening(() => expect.fail('asked'));
+			let now = 0;
+			vi.spyOn(performance, 'now').mockImplementation(() => (now += COMBINE_TIME + 1));
+			expect(await late.pass([capture('a'), log('b')])).toEqual([]);
+			expect(late.notes()).toContainEqual(expect.stringContaining('did not try the key log'));
+		});
 	});
 
 	describe('registry hives', () => {

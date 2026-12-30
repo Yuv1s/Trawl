@@ -949,6 +949,32 @@ Build these slices in order, each one whole (Rust, worker, UI, tests) before the
      decodes to alpha 0. The planes and the sweep read only red, green and blue there, so nothing
      on screen changes
 
+### TLS opened with its key log
+
+Asked for on 2026-12-30. A capture handed out with an `SSLKEYLOGFILE` has everything needed to
+read its TLS. Trawl uses the secrets it is given and never guesses one.
+
+- **What comes out.** A classic pcap of raw IP packets holding the decrypted bytes, between the same
+  addresses and ports, in the order the records finished arriving. Every capture reader then works on
+  it unchanged.
+- **Where the keys come from.** (1) A key log among the files of a set, matched to a capture by the
+  client random both hold. (2) Inside the capture itself: a pcapng decryption secrets block, or key
+  log lines sent over a readable stream.
+- **What is opened.** TLS 1.3 with AES-GCM or ChaCha20-Poly1305, including early data and key
+  updates. TLS 1.2 with the same ciphers. A record counts only when its tag checks, so nothing wrong
+  is shown.
+- **What is not.** The older CBC suites, the 8-byte-tag CCM ones, QUIC, DTLS, and RSA key exchange
+  opened with the server's private key. A connection with a key and an unread suite is counted and
+  said.
+- **Finding a connection.** Each unbroken run of a TCP direction is searched for a ClientHello whose
+  random the key log names, so STARTTLS and proxies work and a reused port is two connections.
+  A lost packet ends that direction, since the record after it can't be found or numbered. A
+  connection that opened only in part is counted and said.
+- **Limits.** 64 MB of plaintext a capture, 65,536 hellos, and captures up to 64 MB in the set checks.
+- **Steps.** 1: hashes, key derivation and ciphers, each against published vectors. 2: records to
+  capture. 3: a key log in the set. 4: keys inside the capture. Later: HTTP/2 headers and compressed
+  bodies. The sample speaks HTTP/2, and its bodies read without them.
+
 ### Later
 
 - Sample Pair Analysis as a third estimator to cross-check chi-square and RS

@@ -132,7 +132,7 @@ async function run(challenge: Challenge): Promise<Row> {
 	const results: Result[] = [];
 	const flagTags = flagTagsFor(challenge.flag);
 	const own = [...files];
-	// shortcut: only the RSA step joins files here, add pairs and hives when a challenge needs one
+	// shortcut: only the RSA step joins files here, add pairs, hives and key logs when a challenge needs one
 	const combiner = new Combiner({
 		pair: async () => null,
 		shows: async () => false,
@@ -146,6 +146,7 @@ async function run(challenge: Challenge): Promise<Row> {
 			return answer?.status === 'rsa' ? answer : null;
 		},
 		hives: async () => null,
+		tls: async () => null,
 		stopped: () => false
 	});
 	const combine = async () => {

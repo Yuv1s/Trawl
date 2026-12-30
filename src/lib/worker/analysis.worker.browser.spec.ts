@@ -33,6 +33,10 @@ function pngWithFalseHeight(): Uint8Array {
 	return png;
 }
 
+/** A TLS 1.2 connection Node made with a made-up key, then its key log sent to port 9000. */
+const SEALED =
+	'1MOyoQIABAAAAAAAAAAAAAAABABlAAAAAAAAAAAAAACbAAAAmwAAAEUAAJsAAAAAQAYAAAoAAAEKAAACnEABuwAAA+gAAAAAUBgAAAAAAAAWAwEAbgEAAGoDAz9YBDI5uRYVJsMDp5jQ7VgfsWD9PH/8+Hd0CDn1CGSWAAACAKgBAAA//wEAAQAAIwAAABYAAAAXAAAADQAqACgEAwUDBgMIBwgICAkICggLCAQIBQgGBAEFAQYBAwMDAQMCBAIFAgYCAQAAAAAAAABvAAAAbwAAAEUAAG8AAAAAQAYAAAoAAAIKAAABAbucQAAAA+gAAAAAUBgAAAAAAAAWAwMAOQIAADUDA5ihNqCFLdineTS2zAOw122Xl5iwsjF+Rr+0X313+2WeAACoAAAN/wEAAQAAIwAAABcAABYDAwAEDgAAAAIAAAAAAAAAZwAAAGcAAABFAABnAAAAAEAGAAAKAAABCgAAApxAAbsAAARbAAAAAFAYAAAAAAAAFgMDAAcQAAADAAF0FAMDAAEBFgMDACg8pgp9/TiagWddpeQDX6JgaNOKVm+rfOLrt0DtmegjUJTvq3OAAPFgAwAAAAAAAAA6AQAAOgEAAEUAAToAAAAAQAYAAAoAAAIKAAABAbucQAAABC8AAAAAUBgAAAAAAAAWAwMA2gQAANYAABwgANCmc5lN/kPTzSbQBqLv938d4KQ13KQAKTqV0iFr8qZwyUJkp8C/sHzREFOt/2Zji44OQi4xasplGellW/1uSwe04lm3QxPvnjPfBQnbndmrTJ7psdx8HALB06Egnek+v20O5nlTSpixNDfnQk+7k9JpUabX1742/+F/Lkhq75nouSSXPAlp+bReZVIwmZuwXK4FlIwAytH/m1iNaB/gzV+aEGOeDuaxAO1Xkf1Vl2JQt37K+Fvq0R33d3O7hGa+gxB+1sVsdoQXrfe0CJnZBa35FAMDAAEBFgMDACjsXuqD5YSW4YvD42aFzZTHMx5BGvUwRI1LlcVPUZb2roP7Ldd1ZMXOBAAAAAAAAABnAAAAZwAAAEUAAGcAAAAAQAYAAAoAAAEKAAACnEABuwAABJoAAAAAUBgAAAAAAAAXAwMAOjymCn39OJqCy7jBqZ9PxKtd5YEOLfxj/PY3wd1P+HJbA0xEca+Hn+I8Svaqc4vjFxuo+hsx3JHCoAgFAAAAAAAAAH4AAAB+AAAARQAAfgAAAABABgAACgAAAgoAAAEBu5xAAAAFQQAAAABQGAAAAAAAABcDAwBR7F7qg+WEluJD4dH3LizxUeR6odfEPHgi+6SbwqC9ODdeypS43ZvpYcvBSb5UNomKriRmbgY6BFy+Jioje7Ry4672y6ZJ9/n17AkglzMlw8I/BgAAAAAAAADYAAAA2AAAAEUAANgAAAAAQAYAAAoAAAEKAAACnEAjKAAAA+gAAAAAUBgAAAAAAABDTElFTlRfUkFORE9NIDNmNTgwNDMyMzliOTE2MTUyNmMzMDNhNzk4ZDBlZDU4MWZiMTYwZmQzYzdmZmNmODc3NzQwODM5ZjUwODY0OTYgMDk1YWE5NDQ5OWIzNmI4NmY0YjNkMzk3MWEwZDNjYWVkNzhmNjE2Y2YyZjI0OTZjYWNlOWY0ZDI1N2YyZjQwYmM5ODI5NDM1YWFmNWE5OWQ3Yjc5ODM4NzBlZjZhNDY2Cg==';
+
 describe('the analysis worker', () => {
 	let worker: Worker;
 
@@ -1816,6 +1820,14 @@ describe('a file built to get in the way', () => {
 				entries: ['flag.txt'],
 				found: true
 			});
+		});
+
+		it('decrypts TLS with a key log that the capture also carries', async () => {
+			const capture = Uint8Array.from(atob(SEALED), (letter) => letter.charCodeAt(0));
+			const { nested } = await analyse(capture);
+			const held = nested?.roots.find((root) => root.name.startsWith('TLS traffic, decrypted'));
+			expect(held).toMatchObject({ format: 'packet capture', status: 'analysed' });
+			expect(JSON.stringify(held)).toContain('flag{sealed_in_it}');
 		});
 
 		it('types out a USB keyboard in a capture, in an archive too', async () => {

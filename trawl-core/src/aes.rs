@@ -182,6 +182,11 @@ impl Decryptor {
         Some(Self { words, nr })
     }
 
+    /// One block the other way, which is all a counter mode uses.
+    pub fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        encrypt_block(block, &self.words, self.nr)
+    }
+
     pub fn ecb(&self, ciphertext: &[u8]) -> Vec<u8> {
         let (blocks, _) = ciphertext.as_chunks::<16>();
         blocks

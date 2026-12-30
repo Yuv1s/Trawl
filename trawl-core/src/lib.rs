@@ -35,6 +35,7 @@ pub mod sqlite;
 pub mod steghide;
 pub mod survey;
 pub mod tar;
+pub mod tls;
 pub mod wav;
 pub mod xz;
 pub mod zip;
@@ -647,6 +648,49 @@ pub fn pcap_capture(file: &[u8], tags: &str) -> String {
 #[wasm_bindgen]
 pub fn pcap_stream(file: &[u8], src: &str, dst: &str, limit: usize) -> Vec<u8> {
     pcap::stream(file, src, dst, limit)
+}
+
+/// What a key log opened of a capture's TLS connections.
+#[wasm_bindgen]
+pub struct TlsOpened {
+    found: tls::Opened,
+}
+
+#[wasm_bindgen]
+impl TlsOpened {
+    /// The connections there is a key for.
+    pub fn keyed(&self) -> usize {
+        self.found.keyed
+    }
+
+    pub fn opened(&self) -> usize {
+        self.found.opened
+    }
+
+    /// Those of the opened that opened only in part.
+    pub fn partial(&self) -> usize {
+        self.found.partial
+    }
+
+    /// Those sealed with a cipher Trawl does not read.
+    pub fn unread(&self) -> usize {
+        self.found.unread
+    }
+
+    pub fn capped(&self) -> bool {
+        self.found.capped
+    }
+
+    /// What was sealed, as a capture of its own. Empty when nothing opened.
+    pub fn capture(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.found.capture)
+    }
+}
+
+/// @param log a key log, or nothing to use only the keys inside the capture
+#[wasm_bindgen]
+pub fn tls_open(capture: &[u8], log: &[u8]) -> TlsOpened {
+    TlsOpened { found: tls::open(capture, log) }
 }
 
 /// The path a USB mouse in a capture took, as a BMP. Named as `pcap_capture` named it.

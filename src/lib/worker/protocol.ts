@@ -346,6 +346,20 @@ export type HivesJoined = {
 	spent: number;
 };
 
+/** What a key log opened of a capture. */
+export type TlsDecrypted = {
+	/** Connections there is a key for, those that opened, those of them that opened only in
+	 *  part, and those whose cipher Trawl does not read. */
+	keyed: number;
+	opened: number;
+	partial: number;
+	unread: number;
+	/** What came out was cut at its limit. */
+	capped: boolean;
+	/** What was sealed, as a capture of its own. */
+	bytes: Uint8Array;
+};
+
 /** One volume a hive remembers, and the USB stick it is on where the key says. */
 export type RegistryVolume = {
 	/** MountedDevices, MountPoints2, or Windows Portable Devices. */
@@ -1145,6 +1159,8 @@ export type AnalysisRequest =
 	  }
 	/** Reads registry hives and joins what they say about USB sticks, for `time` ms at most. */
 	| { kind: 'hives'; id: number; files: { name: string; bytes: ArrayBuffer }[]; time: number }
+	/** Decrypts a capture's TLS with the secrets in the key logs. */
+	| { kind: 'tls'; id: number; capture: ArrayBuffer; log: ArrayBuffer }
 	| { kind: 'plane'; id: number; channel: number; bit: number }
 	| {
 			kind: 'extract';
@@ -1241,6 +1257,7 @@ export type AnalysisResponse =
 	| { id: number; status: 'made'; made: Made | 'same' | 'failed' | null }
 	| ({ id: number; status: 'rsa' } & RsaSolved)
 	| ({ id: number; status: 'hives' } & HivesJoined)
+	| ({ id: number; status: 'tls' } & TlsDecrypted)
 	/** A request for a file the worker no longer holds: `id` is not the analysis that built
 	 *  its cache, so it was not read. */
 	| { id: number; status: 'stale' }

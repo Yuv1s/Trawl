@@ -2,7 +2,7 @@ use super::*;
 
 /// An Ethernet + IPv4 + TCP frame carrying `payload`, with a sequence number so
 /// segments of one connection can be ordered.
-fn tcp_frame(
+pub fn tcp_frame(
     src: [u8; 4],
     dst: [u8; 4],
     sport: u16,

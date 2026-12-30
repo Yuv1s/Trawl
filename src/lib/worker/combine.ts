@@ -8,7 +8,7 @@ import {
 	type RsaSolved
 } from '$lib/analysis/rsa-set';
 import { ROWS_KEPT } from '$lib/analysis/usb-timeline';
-import type { HivesJoined, Made } from './protocol';
+import type { HivesJoined, Made, TlsDecrypted } from './protocol';
 
 export const PAIRS_TRIED = 64;
 export const PAIR_SIZE = 32 << 20;
@@ -25,6 +25,8 @@ export const RSA_TIME = 10_000;
 export const HIVES_READ = 8;
 export const HIVE_SIZE = 64 << 20;
 export const HIVE_TIME = 10_000;
+/** The largest capture, and the most of the key logs together, read for TLS. */
+export const TLS_SIZE = 64 << 20;
 /** Enough of a file to name its format and, for an image, its size. */
 export const HEAD = 512;
 /** Longest name read for a number. A name in an archive can be thousands of digits long. */
@@ -159,6 +161,8 @@ async function ended(piece: Blob): Promise<boolean> {
 /** How a file of keys or of named RSA numbers starts. */
 const KEYS_START =
 	/^(-----BEGIN |[\s{"']*(n|e|c|ct|ciphertext|d|p|q)[_ ]?\d{0,3}["']?\s*[=:]\s*["'[]?\d)/i;
+/** A line of a key log, which may open with comments. */
+const KEY_LOG = /\b(CLIENT|SERVER|EXPORTER|EARLY_EXPORTER)_[A-Z_0]+ [\da-f]{64} [\da-f]{64}/i;
 const listed = (names: string[]) =>
 	names.length < 2 ? names.join() : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
@@ -206,6 +210,18 @@ export class Combiner {
 		left: { unread: 0, late: 0, rows: 0, volumes: 0 }
 	};
 
+	private readonly tls = {
+		/** Captures, each with the key logs it was tried with. */
+		tried: new Set<string>(),
+		/** What each capture came to at its best. */
+		found: new Map<string, { name: string; size: number } & Omit<TlsDecrypted, 'bytes'>>(),
+		failed: new Set<string>(),
+		/** Captures and key logs too big to read. */
+		over: [] as string[],
+		/** Set when the other checks had used up the time or the new files. */
+		skipped: false
+	};
+
 	constructor(
 		private readonly ask: {
 			/** Null when the two make nothing. */
@@ -216,6 +232,8 @@ export class Combiner {
 			rsa: (sources: Source[], time: number) => Promise<RsaSolved | null>;
 			/** Null when the check failed. */
 			hives: (sources: Source[], time: number) => Promise<HivesJoined | null>;
+			/** Null when the check failed. */
+			tls: (capture: Source, logs: Source[]) => Promise<TlsDecrypted | null>;
 			stopped: () => boolean;
 		}
 	) {}
@@ -254,6 +272,38 @@ export class Combiner {
 			for (const piece of pieces) this.joined.add(piece.id);
 			const ends = `${label(pieces[0])} to ${label(pieces[pieces.length - 1])}`;
 			keep(name, `${pieces.length} pieces joined, ${ends}`, whole);
+		}
+
+		const { captures, logs } = this.tlsSources(sources);
+		this.tls.skipped = false;
+		for (const capture of captures) {
+			const others = logs.filter((log) => log.id !== capture.id);
+			if (others.length === 0) continue;
+			const id = JSON.stringify([capture, ...others].map((source) => source.id));
+			if (this.tls.tried.has(id)) continue;
+			if (full()) {
+				this.tls.skipped = true;
+				break;
+			}
+			this.tls.tried.add(id);
+			const name = label(capture);
+			const decrypted = await this.ask.tls(capture, others);
+			if (this.ask.stopped()) return [];
+			if (!decrypted) {
+				this.tls.failed.add(name);
+				continue;
+			}
+			const { bytes, ...found } = decrypted;
+			this.tls.failed.delete(name);
+			const before = this.tls.found.get(capture.id)?.size ?? 0;
+			if (bytes.length < before) continue;
+			this.tls.found.set(capture.id, { name, size: bytes.length, ...found });
+			if (bytes.length === before) continue;
+			keep(
+				`${base(capture.name)}, decrypted`,
+				`decrypted from ${name} with ${listed(others.map(label))}`,
+				new Blob([bytes.slice()])
+			);
 		}
 
 		const keys = this.keySources(sources);
@@ -381,6 +431,29 @@ export class Combiner {
 		});
 	}
 
+	/** The captures and the key logs to try on them, or neither when one is missing. */
+	private tlsSources(sources: Source[]): { captures: Source[]; logs: Source[] } {
+		const logs = sources.filter(({ head }) => KEY_LOG.test(new TextDecoder('latin1').decode(head)));
+		// A capture that carries its own keys is read with them on its own.
+		const captures = sources.filter(
+			({ format, id }) => format === 'packet capture' && logs.some((log) => log.id !== id)
+		);
+		this.tls.over = [];
+		if (captures.length === 0) return { captures: [], logs: [] };
+		const fits = (limit: number) => (source: Source) => {
+			if (source.size <= limit) return true;
+			this.tls.over.push(label(source));
+			return false;
+		};
+		let room = TLS_SIZE;
+		const read = logs.filter((log) => {
+			const kept = fits(room)(log);
+			if (kept) room -= log.size;
+			return kept;
+		});
+		return { captures: read.length > 0 ? captures.filter(fits(TLS_SIZE)) : [], logs: read };
+	}
+
 	/** The registry hives one request carries. */
 	private hiveSources(sources: Source[]): Source[] {
 		const all = sources.filter(({ head }) => String.fromCharCode(...head.slice(0, 4)) === 'regf');
@@ -421,7 +494,52 @@ export class Combiner {
 				`Trawl left ${some(joins.size, 'set')} of numbered files unjoined. It joins up to ${JOIN_SIZE >> 20} MB, and stops after ${COMBINE_TIME / 1000} seconds or ${MADE_KEPT} new files.`
 			);
 		}
-		return [...notes, ...this.rsaNotes(some), ...this.hiveNotes(some)];
+		return [...notes, ...this.tlsNotes(some), ...this.rsaNotes(some), ...this.hiveNotes(some)];
+	}
+
+	private tlsNotes(some: (count: number, one: string) => string): string[] {
+		const { over, failed, skipped, found } = this.tls;
+		const notes: string[] = [];
+		if (over.length > 0) {
+			notes.push(
+				`Trawl left ${listed(over)} out when it decrypted TLS. It reads captures up to ${TLS_SIZE >> 20} MB, and up to ${TLS_SIZE >> 20} MB of key logs.`
+			);
+		}
+		if (failed.size > 0) {
+			notes.push(`Trawl could not finish decrypting TLS in ${listed([...failed])}.`);
+		}
+		if (skipped) {
+			notes.push(
+				`Trawl did not try the key log on every capture, because it had already spent ${COMBINE_TIME / 1000} seconds on these files or made ${MADE_KEPT} new ones.`
+			);
+		}
+		for (const { name, size, keyed, opened, partial, unread, capped } of found.values()) {
+			if (unread > 0) {
+				notes.push(
+					`Trawl left ${some(unread, 'TLS connection')} in ${name} encrypted. It decrypts AES-GCM and ChaCha20-Poly1305, and ${unread === 1 ? 'this one uses' : 'these use'} another cipher.`
+				);
+			}
+			const shut = keyed - opened - unread;
+			if (shut > 0) {
+				notes.push(
+					`Trawl could not decrypt ${some(shut, 'TLS connection')} in ${name} that the key log has secrets for. Packets may be missing from the capture.`
+				);
+			}
+			if (capped) {
+				notes.push(
+					`Trawl kept ${TLS_SIZE >> 20} MB of what it decrypted from ${name}, and left the rest.`
+				);
+			} else if (partial > 0) {
+				notes.push(
+					`Trawl decrypted only part of ${some(partial, 'TLS connection')} in ${name}. Packets or secrets may be missing.`
+				);
+			} else if (opened > 0 && size === 0) {
+				notes.push(`What Trawl decrypted from ${name} carried no data.`);
+			}
+			if (keyed === 0)
+				notes.push(`The key log has no secrets for any TLS connection Trawl found in ${name}.`);
+		}
+		return notes;
 	}
 
 	private hiveNotes(some: (count: number, one: string) => string): string[] {

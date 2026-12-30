@@ -22,6 +22,7 @@
 use crate::bytes;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
 
 mod usb;
 
@@ -621,7 +622,7 @@ fn app_name(sport: u16, dport: u16) -> Option<&'static str> {
             80 | 8080 | 8000 => "HTTP",
             110 => "POP3",
             143 => "IMAP",
-            443 | 8443 => "TLS",
+            443 | 8443 => "HTTPS",
             445 => "SMB",
             1883 => "MQTT",
             3306 => "MySQL",
@@ -755,6 +756,82 @@ fn runs(segments: &Segments) -> Vec<Run> {
     }
     for run in &mut out {
         run.parts.sort_unstable();
+    }
+    out
+}
+
+/// One unbroken stretch of a TCP direction, the first copy of every byte.
+pub struct Flow {
+    pub src: SocketAddr,
+    pub dst: SocketAddr,
+    pub bytes: Vec<u8>,
+    /// Where new bytes begin, the frame that brought them, and when.
+    arrivals: Vec<(usize, usize, f64)>,
+}
+
+impl Flow {
+    /// The frame that completed the first `end` bytes, and when it came.
+    pub fn arrival(&self, end: usize) -> (usize, f64) {
+        let known = self.arrivals.partition_point(|&(from, ..)| from < end);
+        self.arrivals[known.saturating_sub(1)..].first().map_or((0, 0.0), |&(_, frame, at)| (frame, at))
+    }
+}
+
+/// Every TCP direction of a capture, whole, one flow for each run it joins up into.
+pub fn flows(data: &[u8]) -> Vec<Flow> {
+    let Some((frames, ..)) = parse_pcap(data).or_else(|| parse_pcapng(data)) else {
+        return Vec::new();
+    };
+    let mut order: Vec<(SocketAddr, SocketAddr, Segments, Vec<usize>)> = Vec::new();
+    let mut known = HashMap::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let Some(d) = decode(data, frame) else { continue };
+        let (Some(seq), Ok(src), Ok(dst)) = (d.seq, d.src_ip.parse(), d.dst_ip.parse()) else {
+            continue;
+        };
+        if d.payload_len == 0 {
+            continue;
+        }
+        let ends = (SocketAddr::new(src, d.src_port), SocketAddr::new(dst, d.dst_port));
+        let at = *known.entry(ends).or_insert_with(|| {
+            order.push((ends.0, ends.1, Segments::default(), Vec::new()));
+            order.len() - 1
+        });
+        order[at].2.parts.push((seq, d.payload_at, d.payload_len));
+        order[at].3.push(index);
+    }
+
+    let mut out = Vec::new();
+    for (src, dst, segments, from) in order {
+        for run in runs(&segments) {
+            let mut bytes = vec![0; (run.end - run.start) as usize];
+            let mut written = vec![false; bytes.len()];
+            let mut arrivals = Vec::new();
+            for index in run.parts {
+                let (seq, at, len) = segments.parts[index];
+                let distance = seq.wrapping_sub(segments.parts[0].0) as i32 as i64;
+                let offset = (distance - run.start) as usize;
+                let Some(payload) = data.get(at..at + len) else { continue };
+                let mut fresh = None;
+                for (at, &byte) in (offset..).zip(payload) {
+                    if !written[at] {
+                        (bytes[at], written[at]) = (byte, true);
+                        fresh.get_or_insert(at);
+                    }
+                }
+                if let Some(at) = fresh {
+                    arrivals.push((at, from[index], frames[from[index]].timestamp));
+                }
+            }
+            arrivals.sort_by_key(|&(at, frame, _)| (at, frame));
+            // A byte is only read once everything before it is there too.
+            for at in 1..arrivals.len() {
+                if arrivals[at].1 < arrivals[at - 1].1 {
+                    (arrivals[at].1, arrivals[at].2) = (arrivals[at - 1].1, arrivals[at - 1].2);
+                }
+            }
+            out.push(Flow { src, dst, bytes, arrivals });
+        }
     }
     out
 }
@@ -1436,4 +1513,4 @@ pub fn json(data: &[u8], tags: &[String]) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

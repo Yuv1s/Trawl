@@ -86,6 +86,7 @@
 		| { status: 'made' }
 		| { status: 'rsa' }
 		| { status: 'hives' }
+		| { status: 'tls' }
 		| { status: 'stale' }
 	>;
 	type Finished = Extract<Analysis, { status: 'ok' }>;
@@ -422,6 +423,7 @@
 			shows: showsMore,
 			rsa: solveRsa,
 			hives: joinHives,
+			tls: decryptTls,
 			stopped: gone
 		});
 		const untried = await readSet(
@@ -569,6 +571,17 @@
 		});
 		if (answer?.status === 'error') worn = true;
 		return answer?.status === 'hives' ? answer : null;
+	};
+
+	const decryptTls: ConstructorParameters<typeof Combiner>[0]['tls'] = async (capture, logs) => {
+		const answer = await tell(async (id) => {
+			// A line break after each, since a log can end without one.
+			const all = new Blob(logs.flatMap((log) => [log.blob(), '\n']));
+			const [bytes, log] = await Promise.all([capture.blob().arrayBuffer(), all.arrayBuffer()]);
+			return { kind: 'tls', id, capture: bytes, log };
+		});
+		if (answer?.status === 'error') worn = true;
+		return answer?.status === 'tls' ? answer : null;
 	};
 
 	/** Whether a file made by joining others shows a flag, or decodes to a file, that they do not. */

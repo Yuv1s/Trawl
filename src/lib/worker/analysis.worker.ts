@@ -47,7 +47,8 @@ import init, {
 	pcap_capture,
 	pcap_drawing,
 	pcap_stream,
-	gif_frame_analysis
+	gif_frame_analysis,
+	tls_open
 } from '$lib/wasm/trawl_core';
 import type {
 	AnalysisRequest,
@@ -82,7 +83,8 @@ import type {
 	WavStructure,
 	ZipArchive,
 	ZipEntry,
-	AesSolved
+	AesSolved,
+	TlsDecrypted
 } from './protocol';
 import { shiftBack } from '$lib/bits';
 import { multiplied } from '$lib/analysis/product';
@@ -2221,6 +2223,25 @@ function heldLeads(
 		const runs = keys.replace(KEY_NAMES, '\n');
 		leads.push(messageLead(`keys pressed on ${device}`, 'usb', encoder.encode(runs)));
 	}
+	// The keys can be in the capture itself: a pcapng's secrets block, or a key log sent somewhere.
+	const tls = pcap && decryptTls(bytes, new Uint8Array());
+	if (tls && tls.bytes.length > 0) {
+		const shut = tls.keyed - tls.opened;
+		const missing = [
+			shut > 0 && `${shut} of the ${tls.keyed} connections it has keys for stayed shut`,
+			tls.partial > 0 && `${tls.partial} of the ${tls.opened} it opened did so only in part`,
+			tls.capped && 'what came out was cut at 64 MB'
+		];
+		leads.push({
+			name: 'TLS traffic, decrypted with keys in the capture',
+			source: 'tcp',
+			signature: true,
+			readable: tls.bytes.length,
+			size: tls.bytes.length,
+			damage: missing.filter(Boolean).join(', ') || undefined,
+			extract: (limit) => tls.bytes.subarray(0, limit)
+		});
+	}
 	for (const stream of pcap?.streams ?? []) {
 		const { src, dst, printable, embeddedFile, bytes: shown, carried } = stream;
 		const usb = isUsbStream(stream);
@@ -3395,6 +3416,22 @@ function joinHives(
 	};
 }
 
+function decryptTls(capture: Uint8Array, log: Uint8Array): TlsDecrypted {
+	const found = tls_open(capture, log);
+	try {
+		return {
+			keyed: found.keyed(),
+			opened: found.opened(),
+			partial: found.partial(),
+			unread: found.unread(),
+			capped: found.capped(),
+			bytes: found.capture()
+		};
+	} finally {
+		found.free();
+	}
+}
+
 async function peelText(id: number, text: string, flagTags: string): Promise<AnalysisResponse> {
 	await ready;
 
@@ -3710,6 +3747,12 @@ function handle(request: AnalysisRequest): Promise<AnalysisResponse> {
 			}));
 		case 'hives':
 			return ready.then(() => joinHives(request.id, request.files, request.time));
+		case 'tls':
+			return ready.then(() => ({
+				id: request.id,
+				status: 'tls',
+				...decryptTls(new Uint8Array(request.capture), new Uint8Array(request.log))
+			}));
 		case 'peel':
 			return peelText(request.id, request.text, request.flagTags);
 		case 'withKey':

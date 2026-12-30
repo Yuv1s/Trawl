@@ -36,7 +36,8 @@ written in one on the locked parts of the others. It also compares files of the 
 size, joins numbered pieces, and tries the RSA keys in some files on the ciphertexts
 in others, including keys that are weak or share a prime. When registry
 hives from one machine remember the same USB stick, Trawl makes one timeline of it, with
-the user hives that opened it.
+the user hives that opened it. When one file holds the TLS secrets of a capture (an
+`SSLKEYLOGFILE`), Trawl decrypts the connections and reads what they carried.
 
 Cuttlefish, the steganography half, goes after the data itself. It shows every bit
 layer of an image at once so an odd one stands out, and tries up to 84 ways of
@@ -87,7 +88,7 @@ their own software does and then looks at what that software skips:
   questions, and what each side sent the other over TCP or UDP is put back together, so
   a flag split across packets reads again and text encoded near the start of a
   plain web page is decoded. In a USB capture, what a keyboard typed is written out and
-  the path a mouse took is drawn.
+  the path a mouse took is drawn. TLS is decrypted when the capture holds its own keys.
 
 Paste a string instead and Mantis, the cryptography half, takes over. It works out
 what the string has been through and undoes it layer by layer: base64 around hex

@@ -97,6 +97,9 @@ or on your own machine for Remora's scanner.
       over a connection, its signature sitting mid-packet
 - [x] What each UDP sender sent to each receiver, joined in capture order, with
       packets that carry the evil bit of RFC 3514 kept apart
+- [x] TLS 1.3 and 1.2 decrypted with a key log, from another file of the set or
+      from inside the capture. It opens AES-GCM and ChaCha20-Poly1305, and what
+      was sealed comes out as a capture of its own that the other checks read
 
 ### Cuttlefish, the steganography half
 
