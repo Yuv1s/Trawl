@@ -178,7 +178,7 @@ fn split(values: &[f64]) -> Option<(f64, f64)> {
             best = ((below + above) / 2.0, between);
         }
     }
-    (spread > 0.0).then(|| (best.0, best.1 / spread))
+    (spread > 0.0).then_some((best.0, best.1 / spread))
 }
 
 /// Whether the tone was on, and for how many readings.
