@@ -344,6 +344,8 @@ or on your own machine for Remora's scanner.
 - [x] Text a program builds in its code, a value at a time, and flags or hex built
       that way under a one-byte XOR
 - [x] Flags checked a piece at a time in unoptimised 64-bit GCC builds, put back in order
+- [x] Flags a .NET program joins from strings in its code or its fields, plain or
+      in hex or base64
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.

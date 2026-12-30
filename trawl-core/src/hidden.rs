@@ -1,6 +1,6 @@
 //! Messages written in characters nobody sees: zero-width ones, Unicode tags, variation
 //! selectors, and the spaces and tabs at the ends of lines. Also text a program puts together
-//! in its code, or checks a piece at a time, which no search of the file's bytes would meet.
+//! in its code, or joins or checks in pieces, which no search of the file's bytes would meet.
 //!
 //! The cover around them reads perfectly well, so nothing about it says there is more. Every
 //! reading here is a guess at someone's alphabet, and is kept only when it comes out as text
@@ -13,6 +13,8 @@ use crate::bytes;
 use crate::inflate::pack;
 use crate::json::{push_field, push_number};
 use crate::mantis::plainness;
+
+mod dotnet;
 
 pub struct Hidden {
     pub method: &'static str,
@@ -57,7 +59,7 @@ const MAX_COMPARED: usize = 4096;
 const MAX_PIECE: usize = 64;
 
 /// Everything hidden in a text, at most one reading for each way of hiding it, or every text
-/// a program builds in its code or checks in pieces.
+/// a program builds in its code, or joins or checks in pieces.
 pub fn read(data: &[u8]) -> Vec<Hidden> {
     if data.contains(&0) {
         if !data.starts_with(b"\x7fELF") && !data.starts_with(b"MZ") {
@@ -65,6 +67,11 @@ pub fn read(data: &[u8]) -> Vec<Hidden> {
         }
         let mut found = in_code(data);
         found.extend(in_pieces(data));
+        found.extend(
+            dotnet::joined(data)
+                .into_iter()
+                .map(|bytes| Hidden { method: "the pieces a .NET program joins", bytes }),
+        );
         return found;
     }
     let text = String::from_utf8_lossy(&data[..data.len().min(MAX_INPUT)]);

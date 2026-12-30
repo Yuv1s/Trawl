@@ -1,4 +1,5 @@
 use super::*;
+use crate::mantis::encodings::base64_of;
 
 const MESSAGE: &str = "flag{nothing_to_see_here}";
 const COVER: &str = "The committee met on Tuesday and agreed to meet again.\nNobody took notes.\n";
@@ -483,4 +484,160 @@ fn a_program_of_nothing_but_comparisons_does_not_take_long() {
     let started = std::time::Instant::now();
     assert!(built(&file).is_empty());
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// A .NET program of these strings and this code. A string's token is its place in the table.
+fn dotnet(texts: &[&str], code: impl Fn(&[u32]) -> Vec<u8>) -> Vec<u8> {
+    let mut table = vec![0];
+    let mut tokens = Vec::new();
+    for text in texts {
+        tokens.push(0x7000_0000 + table.len() as u32);
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let length = units.len() + 1;
+        if length > 0x7f {
+            table.push(0x80 | (length >> 8) as u8);
+        }
+        table.push(length as u8);
+        table.extend(units);
+        table.push(0);
+    }
+    let mut out = b"MZ\0\0".to_vec();
+    out.extend(code(&tokens));
+    out.extend(b"BSJB\x01\0\x01\0\0\0\0\0\x0c\0\0\0v4.0.30319\0\0\0\0\x02\0");
+    out.extend([0u32.to_le_bytes(), 0u32.to_le_bytes()].concat());
+    out.extend(b"#~\0\0");
+    out.extend([56u32.to_le_bytes(), (table.len() as u32).to_le_bytes()].concat());
+    out.extend(b"#US\0");
+    out.extend(table);
+    out
+}
+
+fn op(code: u8, token: u32) -> Vec<u8> {
+    [&[code][..], &token.to_le_bytes()].concat()
+}
+
+/// `String.Concat` of an array of what these instructions load.
+fn concat_array(loads: &[Vec<u8>]) -> Vec<u8> {
+    let place = |n: usize| if n < 9 { vec![0x16 + n as u8] } else { vec![0x1f, n as u8] };
+    let mut out = [place(loads.len()), op(0x8d, 0x0100_0001)].concat();
+    for (index, load) in loads.iter().enumerate() {
+        out.extend([&[0x25][..], &place(index), load, &[0xa2]].concat());
+    }
+    [out, op(0x28, 0x0a00_0001)].concat()
+}
+
+const FIELD: u32 = 0x0400_0001;
+
+/// Pieces kept in fields in table order, then joined in `order`.
+fn joined_from_fields(texts: &[&str], order: &[usize]) -> Vec<u8> {
+    dotnet(texts, |tokens| {
+        let mut code = Vec::new();
+        for (field, token) in tokens.iter().enumerate() {
+            code.extend([op(0x72, *token), op(0x80, FIELD + field as u32)].concat());
+        }
+        let loads: Vec<_> = order.iter().map(|&at| op(0x7e, FIELD + at as u32)).collect();
+        [code, concat_array(&loads)].concat()
+    })
+}
+
+fn joins(data: &[u8]) -> Vec<String> {
+    let joined = read(data).into_iter().filter(|h| h.method.contains(".NET"));
+    joined.map(|hidden| String::from_utf8(hidden.bytes).unwrap()).collect()
+}
+
+#[test]
+fn a_dotnet_program_says_how_its_pieces_go() {
+    let flag = "flag{put_back_together}";
+    let twice = base64_of(&base64_of(flag.as_bytes()));
+    let twice = String::from_utf8(twice).unwrap();
+    let (a, b, c) = (&twice[..9], &twice[9..20], &twice[20..]);
+    let program = joined_from_fields(&["decoy", c, a, "ZGVjb3k=", b], &[2, 4, 1]);
+    assert_eq!(joins(&program), [twice]);
+
+    let letters: Vec<String> = flag.chars().map(String::from).collect();
+    let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+    let order: Vec<usize> = (0..letters.len()).collect();
+    assert_eq!(joins(&joined_from_fields(&letters, &order)), [flag]);
+}
+
+#[test]
+fn a_few_dotnet_pieces_are_passed_without_an_array() {
+    let program = dotnet(&["et}", "flag{a_secr"], |tokens| {
+        let field = [op(0x72, tokens[0]), op(0x7d, FIELD)].concat();
+        let loads = [op(0x72, tokens[1]), vec![0x02], op(0x7b, FIELD)].concat();
+        [field, loads, op(0x28, 0x0a00_0001)].concat()
+    });
+    assert_eq!(joins(&program), ["flag{a_secret}"]);
+}
+
+#[test]
+fn dotnet_pieces_that_are_unknown_or_hold_no_flag_are_left() {
+    assert!(joins(&joined_from_fields(&["C:\\Users\\", "notes.txt"], &[0, 1])).is_empty());
+    // A field nothing is known of, and one given two values.
+    assert!(joins(&joined_from_fields(&["flag{a_secr", "et}"], &[0, 7, 1])).is_empty());
+    let changed = dotnet(&["flag{a_secr", "et}", "ond}"], |tokens| {
+        let set = |token: u32, field: u32| [op(0x72, token), op(0x80, FIELD + field)].concat();
+        let sets = [set(tokens[0], 0), set(tokens[1], 1), set(tokens[2], 1)].concat();
+        [sets, concat_array(&[op(0x7e, FIELD), op(0x7e, FIELD + 1)])].concat()
+    });
+    assert!(joins(&changed).is_empty());
+}
+
+#[test]
+fn a_dotnet_program_cut_short_or_damaged_is_read_safely() {
+    let program = joined_from_fields(&["flag{a_secr", "et}", &"long".repeat(40)], &[0, 1]);
+    assert_eq!(joins(&program), ["flag{a_secret}"]);
+    for end in 0..program.len() {
+        joins(&program[..end]);
+    }
+    for at in 2..program.len() {
+        let mut damaged = program.clone();
+        damaged[at] = 0xff;
+        joins(&damaged);
+    }
+}
+
+#[test]
+fn a_dotnet_join_is_found_after_the_arguments_of_another_call() {
+    let code = |tokens: &[u32]| {
+        let loads: Vec<u8> = tokens.iter().flat_map(|&token| op(0x72, token)).collect();
+        [loads, op(0x28, 0x0a00_0001)].concat()
+    };
+    let program = dotnet(&["{0}", "ZmxhZ3", "thX3Nl", "Y3Jl", "dH0="], code);
+    assert_eq!(joins(&program), ["ZmxhZ3thX3NlY3JldH0="]);
+    let program = dotnet(&["key", "ZmxhZ3thX3Nl", "Y3JldH0="], code);
+    assert_eq!(joins(&program), ["ZmxhZ3thX3NlY3JldH0="]);
+}
+
+#[test]
+fn a_dotnet_program_made_to_be_slow_does_not_take_long() {
+    let call = || op(0x28, 0x0a00_0001);
+    let long = "QUFB".repeat(1000);
+    let decoded = dotnet(&[&long], |tokens| {
+        [op(0x72, tokens[0]).repeat(4), call()].concat().repeat(200_000)
+    });
+    // Its last character is cut in half, so it is read each time and never comes to a text.
+    let mut broken = dotnet(&[&long], |tokens| op(0x72, tokens[0]).repeat(1_000_000));
+    let last = broken.len() - 2;
+    broken[last] = 0xd8;
+    let tails: Vec<String> = (0..20_000).map(|n| format!("a_secret_{n}}}")).collect();
+    let texts: Vec<&str> = ["flag{"].into_iter().chain(tails.iter().map(String::as_str)).collect();
+    let flags = dotnet(&texts, |tokens| {
+        let join = |&tail: &u32| [op(0x72, tokens[0]), op(0x72, tail), call()].concat();
+        tokens[1..].iter().flat_map(join).collect()
+    });
+    // The two that join come after more fields than are remembered.
+    let fields = dotnet(&["flag{a_secr", "et}"], |tokens| {
+        let store = |token: u32, field: u32| [op(0x72, token), op(0x80, FIELD + field)].concat();
+        let mut code: Vec<u8> = (0..200_000).flat_map(|field| store(tokens[0], field)).collect();
+        code.extend(store(tokens[1], 200_000));
+        code.extend([op(0x7e, FIELD), op(0x7e, FIELD + 200_000), call()].concat());
+        code
+    });
+    let started = std::time::Instant::now();
+    assert!(joins(&decoded).is_empty());
+    assert!(joins(&broken).is_empty());
+    assert_eq!(joins(&flags).len(), MAX_BUILT);
+    assert!(joins(&fields).is_empty());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }

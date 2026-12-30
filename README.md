@@ -74,7 +74,9 @@ their own software does and then looks at what that software skips:
 - ELF and PE binaries are read for their sections, imports and the protections they
   declare, and for text their code writes one value at a time, or a flag or hex written
   that way under a one-byte XOR. In 64-bit ELF files GCC built without optimisation, a
-  flag the code checks piece by piece is put back in order. Trawl doesn't disassemble anything.
+  flag the code checks piece by piece is put back in order. In a .NET program, fixed strings
+  are joined in the order the code joins them, and kept when they hold a flag, plain or in
+  hex or base64. Trawl doesn't disassemble anything.
 - Windows registry hives are walked for the USB devices and volumes they remember and
   when each key was last written.
 - SQLite databases are read for their tables and rows, including deleted rows still
