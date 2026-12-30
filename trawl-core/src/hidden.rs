@@ -15,6 +15,7 @@ use crate::json::{push_field, push_number};
 use crate::mantis::plainness;
 
 mod dotnet;
+pub mod macros;
 
 pub struct Hidden {
     pub method: &'static str,
@@ -59,8 +60,11 @@ const MAX_COMPARED: usize = 4096;
 const MAX_PIECE: usize = 64;
 
 /// Everything hidden in a text, at most one reading for each way of hiding it, or every text
-/// a program builds in its code, or joins or checks in pieces.
+/// a program builds in its code, or joins or checks in pieces, or an Office file's macros.
 pub fn read(data: &[u8]) -> Vec<Hidden> {
+    if let Some(bytes) = macros::source(data) {
+        return vec![Hidden { method: "the macros of an Office file", bytes }];
+    }
     if data.contains(&0) {
         if !data.starts_with(b"\x7fELF") && !data.starts_with(b"MZ") {
             return Vec::new();

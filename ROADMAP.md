@@ -346,6 +346,7 @@ or on your own machine for Remora's scanner.
 - [x] Flags checked a piece at a time in unoptimised 64-bit GCC builds, put back in order
 - [x] Flags a .NET program joins from strings in its code or its fields, plain or
       in hex or base64
+- [x] The source of the macros in Office files, apart from old `.ppt` ones
 - [ ] F5 detection. The published method needs a re-compressed copy of the
       original to compare against, and Trawl does not have one. Until it does,
       the coefficient counts are shown and you draw the conclusion.

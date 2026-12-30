@@ -1277,6 +1277,34 @@ describe('a file built to get in the way', () => {
 			expect(allFindings(response.nested?.roots ?? [])).toContain('flag{in_code}');
 		});
 
+		it('reads the macros of a workbook, and what is encoded in them', async () => {
+			const code = `Attribute VB_Name = "Module1"\r\n' ${btoa('flag{in_a_macro}')}\r\n`;
+			// Eight letters after each zero, which says none of them is a copy.
+			const chunk = concat(...(code.match(/[^]{1,8}/g) ?? []).map((eight) => ascii(`\0${eight}`)));
+			const module = concat(ascii('\x01'), littleEndian([2, 0xb000 | (chunk.length - 1)]), chunk);
+			const sector = (...parts: [at: number, value: Uint8Array][]) => {
+				const out = new Uint8Array(512);
+				for (const [at, value] of parts) out.set(value, at);
+				return out;
+			};
+			const END = 0xfffffffe;
+			// The table of next sectors comes first, then the directory, then the module.
+			const project = concat(
+				sector(
+					[0, littleEndian([4, 0xe011cfd0], [4, 0xe11ab1a1])],
+					[30, littleEndian([2, 9], [2, 6])],
+					[48, littleEndian([4, 1])],
+					[60, littleEndian([4, END], [4, 0], [4, END])],
+					[80, new Uint8Array(432).fill(0xff)]
+				),
+				sector([0, littleEndian([4, 0xfffffffd], [4, END], [4, END])]),
+				sector([66, ascii('\x02')], [116, littleEndian([4, 2], [4, module.length])]),
+				sector([0, module])
+			);
+			const response = await analyse(zipFile([{ name: 'xl/vbaProject.bin', data: project }]));
+			expect(allFindings(response.nested?.roots ?? [])).toContain('flag{in_a_macro}');
+		});
+
 		describe('with a cipher that needs no key', () => {
 			const LETTER =
 				'the harbour office keeps its spare keys behind the old map on the north wall. ask the ' +

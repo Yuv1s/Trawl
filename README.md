@@ -77,6 +77,8 @@ their own software does and then looks at what that software skips:
   flag the code checks piece by piece is put back in order. In a .NET program, fixed strings
   are joined in the order the code joins them, and kept when they hold a flag, plain or in
   hex or base64. Trawl doesn't disassemble anything.
+- The source of the macros in Word, Excel and PowerPoint files is read out as text. PowerPoint
+  files in the old `.ppt` format aren't covered.
 - Windows registry hives are walked for the USB devices and volumes they remember and
   when each key was last written.
 - SQLite databases are read for their tables and rows, including deleted rows still
