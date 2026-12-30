@@ -303,21 +303,19 @@ or on your own machine for Remora's scanner.
 
 ### Chaining, and several files at once
 
-- [ ] Everything one check pulls out goes back through every other check. A
-      ZIP hidden in an image's low bits is named today and left shut, and a
-      base64 string in a photo's metadata is decoded only if you click Peel. A
-      challenge that chains four steps should come apart from one drop, with
-      each step shown in the solve path
-- [ ] Passwords found in the files tried on the locks in the files. A password
+- [x] Everything one check pulls out goes back through every other check. A
+      ZIP hidden in an image's low bits is opened, and a base64 string in a
+      photo's metadata is decoded, with each step shown in the solve path
+- [x] Passwords found in the files tried on the locks in the files. A password
       in a comment, a metadata field or a text file is tried on every encrypted
       ZIP, steghide payload and cipher Trawl finds, and the lock's own checksum
       decides whether it fit. Wordlists stay out: these are passwords the
       challenge itself handed over
-- [ ] Several files at once. Drop a challenge's whole handout, as files, a
+- [x] Several files at once. Drop a challenge's whole handout, as files, a
       folder or a zip, and Trawl reads them together: a password in one opens
       another, two near-identical images are compared, numbered pieces are
       joined, and an RSA key in one file meets the ciphertext in the next
-- [ ] A run over real past challenges that counts what Trawl finds and what it
+- [x] A run over real past challenges that counts what Trawl finds and what it
       misses, so every miss becomes a test
 
 ### Remora
@@ -333,7 +331,7 @@ or on your own machine for Remora's scanner.
 
 ### Mantis
 
-- [ ] RSA keys read from PEM files
+- [x] RSA keys read from PEM files
 
 ### Steganography still open
 
